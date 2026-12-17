@@ -17,14 +17,12 @@ Custom songs for Beat Saber on a jailbroken PS4, downloaded from [BeatSaver](htt
 
 > [!Important]
 > Everything was tested on a <b>PS4 Pro</b> only.<br>
-> Maps with mods or with a large number of objects may not work correctly on weaker models.
+> Maps with mods or with a large number of objects may not work correctly on weaker models.<br>
+> This is an unofficial fan project. It is not affiliated with, endorsed by or sponsored by Beat Games, Meta or Sony.<br>
+> The repository contains <b>no game files and no songs</b>. You need your own copy of the game. Songs are downloaded from BeatSaver when you ask for them.
 
 > [!Note]
 > The code of this project was written with the help of <b>Claude</b> (Anthropic).
-
-> [!Important]
-> This is an unofficial fan project. It is not affiliated with, endorsed by or sponsored by Beat Games, Meta or Sony.<br>
-> The repository contains <b>no game files and no songs</b>. You need your own copy of the game. Songs are downloaded from BeatSaver when you ask for them.
 
 ### Test platform:
 |Name|Info|
