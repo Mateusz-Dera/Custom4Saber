@@ -57,9 +57,6 @@ Many maps on BeatSaver are made for mods of the PC game. Those mods do not exist
 
 ## Build:
 
-> [!Important]
-> Needs firmware <b>13.52</b> and Beat Saber <b>2.00</b>. The plugin uses addresses inside this game version; with another version it may not work.
-
 1\. Install the [OpenOrbis PS4 Toolchain](https://github.com/OpenOrbis/OpenOrbis-PS4-Toolchain) and the [GoldHEN Plugins SDK](https://github.com/GoldHEN/GoldHEN_Plugins_SDK) on a Linux PC and set the variables to the folders where you put them.
 ```bash
 export OO_PS4_TOOLCHAIN=/path/to/PS4Toolchain
@@ -90,6 +87,9 @@ make
 > The package lands in <b>platform/ps4/app/build/</b>. The game plugin is inside the package.
 
 ## Instalation:
+
+> [!Important]
+> Needs firmware <b>13.52</b> and Beat Saber <b>2.00</b>. The plugin uses addresses inside this game version; with another version it may not work.
 
 1\. Copy the built package to the main folder of a USB drive (exFAT or FAT32), plug the drive into the console and install the package: <b>Settings > GoldHEN > Package Installer</b>.
 
