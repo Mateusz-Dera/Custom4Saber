@@ -57,14 +57,15 @@ Many maps on BeatSaver are made for mods of the PC game. Those mods do not exist
 
 ## Build:
 
+> [!Note]
+> The build also needs <b>clang</b>, <b>lld</b>, <b>make</b> and <b>CMake 3.20</b> or newer.<br>
+> The package lands in <b>platform/ps4/app/build/</b>. The game plugin is inside the package.
+
 1\. Install the [OpenOrbis PS4 Toolchain](https://github.com/OpenOrbis/OpenOrbis-PS4-Toolchain) and the [GoldHEN Plugins SDK](https://github.com/GoldHEN/GoldHEN_Plugins_SDK) on a Linux PC and set the variables to the folders where you put them.
 ```bash
 export OO_PS4_TOOLCHAIN=/path/to/PS4Toolchain
 export GOLDHEN_SDK=/path/to/GoldHEN_Plugins_SDK
 ```
-
-> [!Note]
-> The build also needs <b>clang</b>, <b>lld</b>, <b>make</b> and <b>CMake 3.20</b> or newer.
 
 2\. Clone repository.
 ```bash
@@ -82,9 +83,6 @@ make
 cd ../app
 make
 ```
-
-> [!Note]
-> The package lands in <b>platform/ps4/app/build/</b>. The game plugin is inside the package.
 
 ## Instalation:
 
