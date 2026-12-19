@@ -12,9 +12,6 @@ Custom songs for Beat Saber on a jailbroken PS4, downloaded from [BeatSaver](htt
 [![C++](https://img.shields.io/badge/C++-00599C?logo=cplusplus&logoColor=fff)](#)
 [![CMake](https://img.shields.io/badge/CMake-064F8C?logo=cmake&logoColor=fff)](#)
 
-> [!Warning]
-> Work in progress. The code will appear here soon, after the tests are finished.
-
 > [!Important]
 > Everything was tested on a <b>PS4 Pro</b> only.<br>
 > Maps with mods or with a large number of objects may not work correctly on weaker models.<br>
@@ -53,13 +50,14 @@ Many maps on BeatSaver are made for mods of the PC game. Those mods do not exist
 |[Heck](https://github.com/Aeroluna/Heck)|<b>Noodle Extensions:</b><br> 1. Free positions, rotations and sizes, fake and uninteractable objects, own speed per object.<br> 2. Animations: per object, tracks, path animations, parent tracks, player track.<br> 3. Arcs and chains.<br> 4. Wall dissolve is only shown or hidden, not faded.<br> <b>Chroma:</b><br> 1. Colours of notes, walls, bombs and lights, light IDs.<br> 2. Environment changes: move, hide and duplicate objects, own shapes and materials, fog and tube light components.<br> 3. Shaders other than the supported ones fall back to <b>Standard</b>.|
 
 > [!Note]
-> The plugin log is off by default. To turn it on, create an empty file <b>/data/BeatSaberCustomSongs/log</b> and restart the game; the log is then written to <b>/data/BeatSaberCustomSongs/spike2.log</b>.
+> The plugin log is off by default. To turn it on, create an empty file <b>/data/BeatSaberCustomSongs/log</b> and restart the game; the log is then written to <b>/data/BeatSaberCustomSongs/custom4saber.log</b>.
 
 ## Build:
 
 > [!Note]
 > The build also needs <b>clang</b>, <b>lld</b>, <b>make</b> and <b>CMake 3.20</b> or newer.<br>
-> The package lands in <b>platform/ps4/app/build/</b>. The game plugin is inside the package.
+> The package lands in <b>platform/ps4/app/build/</b>. The game plugin is inside the package.<br>
+> The package tool of the toolchain needs OpenSSL 1.1. If it does not start on your system, give your own wrapper: <b>make PKGTOOL=/path/to/pkgtool.sh</b>.
 
 1\. Install the [OpenOrbis PS4 Toolchain](https://github.com/OpenOrbis/OpenOrbis-PS4-Toolchain) and the [GoldHEN Plugins SDK](https://github.com/GoldHEN/GoldHEN_Plugins_SDK) on a Linux PC and set the variables to the folders where you put them.
 ```bash
@@ -98,7 +96,6 @@ make
 ## Third-party components:
 |Name|Version|License|License file|
 |:---|:---|:---|:---|
-|[doctest](https://github.com/doctest/doctest)|2.4.11|MIT|`third_party/doctest/LICENSE.txt`|
 |[nlohmann/json](https://github.com/nlohmann/json)|3.11.3|MIT|`third_party/json/LICENSE.MIT`|
 |[miniz](https://github.com/richgel999/miniz)|3.0.2|MIT|`third_party/miniz/LICENSE`|
 |[stb_image](https://github.com/nothings/stb)|2.34|MIT or public domain|`third_party/stb/LICENSE`|
@@ -106,6 +103,6 @@ make
 |Noto Sans, Noto Sans Symbols, Symbols 2, Math|2.015, 2.003, 2.008, 3.000|SIL Open Font License 1.1|`third_party/noto/LICENSE`|
 |Noto Emoji|3.002|SIL Open Font License 1.1|`third_party/noto/LICENSE-NotoEmoji`|
 |Noto Sans CJK JP|2.004|SIL Open Font License 1.1|`third_party/noto-cjk/LICENSE`|
-|Light ID tables from [Aeroluna/Heck](https://github.com/Aeroluna/Heck) (Chroma)|-|MIT|`third_party/heck/LICENSE`|
+|[Heck](https://github.com/Aeroluna/Heck): light ID tables of Chroma; the plugin follows the behaviour of Noodle Extensions and Chroma|-|MIT|`third_party/heck/LICENSE`|
 |[OpenOrbis PS4 Toolchain](https://github.com/OpenOrbis/OpenOrbis-PS4-Toolchain) (runtime files in the package)|-|GPL-3.0|[LICENSE](https://github.com/OpenOrbis/OpenOrbis-PS4-Toolchain/blob/master/LICENSE)|
 |[GoldHEN Plugins SDK](https://github.com/GoldHEN/GoldHEN_Plugins_SDK) (linked into the plugin)|-|MIT|[LICENSE](https://github.com/GoldHEN/GoldHEN_Plugins_SDK/blob/main/LICENSE)|
