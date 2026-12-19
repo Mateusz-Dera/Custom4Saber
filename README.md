@@ -83,8 +83,9 @@ make
 ```
 
 > [!Note]
-> The package tool of the toolchain needs <b>OpenSSL 1.1</b>. If step 4 stops with <b>No usable version of libssl was found</b>, unpack <b>libssl1.1</b> into a folder of its own (no system install needed), save the script below as <b>pkgtool.sh</b>, make it executable and run <b>make PKGTOOL=/path/to/pkgtool.sh</b>.
-
+> The package tool of the toolchain needs <b>OpenSSL 1.1</b>. Without it step 4 stops with <b>No usable version of libssl was found</b>.<br>
+> If the package manager of your system has <b>OpenSSL 1.1</b> (for example <b>libssl1.1</b> or <b>openssl1.1</b>), install it and run <b>make</b> again.<br>
+> If it does not, unpack such a package by hand into a folder of its own, create a file <b>pkgtool.sh</b> with the content below, make it executable and run <b>make PKGTOOL=/path/to/pkgtool.sh</b>.
 > ```bash
 > #!/bin/sh
 > LD_LIBRARY_PATH=/path/to/libssl1.1/usr/lib/x86_64-linux-gnu exec "$OO_PS4_TOOLCHAIN/bin/linux/PkgTool.Core" "$@"
