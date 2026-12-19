@@ -105,6 +105,6 @@ make
 |Noto Sans, Noto Sans Symbols, Symbols 2, Math|2.015, 2.003, 2.008, 3.000|SIL Open Font License 1.1|`third_party/noto/LICENSE`|
 |Noto Emoji|3.002|SIL Open Font License 1.1|`third_party/noto/LICENSE-NotoEmoji`|
 |Noto Sans CJK JP|2.004|SIL Open Font License 1.1|`third_party/noto-cjk/LICENSE`|
-|[Heck](https://github.com/Aeroluna/Heck): light ID tables of Chroma; the plugin follows the behaviour of Noodle Extensions and Chroma|-|MIT|`third_party/heck/LICENSE`|
-|[OpenOrbis PS4 Toolchain](https://github.com/OpenOrbis/OpenOrbis-PS4-Toolchain) (runtime files in the package)|-|GPL-3.0|[LICENSE](https://github.com/OpenOrbis/OpenOrbis-PS4-Toolchain/blob/master/LICENSE)|
-|[GoldHEN Plugins SDK](https://github.com/GoldHEN/GoldHEN_Plugins_SDK) (linked into the plugin)|-|MIT|[LICENSE](https://github.com/GoldHEN/GoldHEN_Plugins_SDK/blob/main/LICENSE)|
+|[Heck](https://github.com/Aeroluna/Heck)|-|MIT|`third_party/heck/LICENSE`|
+|[OpenOrbis PS4 Toolchain](https://github.com/OpenOrbis/OpenOrbis-PS4-Toolchain)|-|GPL-3.0|[LICENSE](https://github.com/OpenOrbis/OpenOrbis-PS4-Toolchain/blob/master/LICENSE)|
+|[GoldHEN Plugins SDK](https://github.com/GoldHEN/GoldHEN_Plugins_SDK)|-|MIT|[LICENSE](https://github.com/GoldHEN/GoldHEN_Plugins_SDK/blob/main/LICENSE)|
