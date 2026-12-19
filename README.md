@@ -55,13 +55,15 @@ Many maps on BeatSaver are made for mods of the PC game. Those mods do not exist
 ## Build:
 
 > [!Note]
-> The build also needs <b>clang</b>, <b>lld</b>, <b>llvm-ar</b>, <b>make</b> and <b>CMake 3.20</b> or newer.<br>
+> The build also needs <b>clang</b>, <b>lld</b>, <b>llvm-ar</b>, <b>make</b>, <b>CMake 3.20</b> or newer and <b>OpenSSL 1.1</b>.<br>
 > The package lands in <b>platform/ps4/app/build/</b>. The game plugin is inside the package.
 
 1\. Install the [OpenOrbis PS4 Toolchain](https://github.com/OpenOrbis/OpenOrbis-PS4-Toolchain) and the [GoldHEN Plugins SDK](https://github.com/GoldHEN/GoldHEN_Plugins_SDK) on a Linux PC, set the variables to the folders where you put them and build the SDK.
 ```bash
 export OO_PS4_TOOLCHAIN=/path/to/PS4Toolchain
 export GOLDHEN_SDK=/path/to/GoldHEN_Plugins_SDK
+# Only when OpenSSL 1.1 is unpacked by hand:
+export LD_LIBRARY_PATH=/path/to/libssl1.1/usr/lib/x86_64-linux-gnu
 make -C "$GOLDHEN_SDK"
 ```
 
@@ -81,16 +83,6 @@ make
 cd ../app
 make
 ```
-
-> [!Note]
-> The package tool of the toolchain needs <b>OpenSSL 1.1</b>. Without it step 4 stops with <b>No usable version of libssl was found</b>.<br>
-> If the package manager of your system has <b>OpenSSL 1.1</b> (for example <b>libssl1.1</b> or <b>openssl1.1</b>), install it and run <b>make</b> again.<br>
-> If it does not, unpack such a package by hand into a folder of its own, create a file <b>pkgtool.sh</b> with the content below, make it executable and run <b>make PKGTOOL=/path/to/pkgtool.sh</b>.
-> ```bash
-> #!/bin/sh
-> LD_LIBRARY_PATH=/path/to/libssl1.1/usr/lib/x86_64-linux-gnu exec "$OO_PS4_TOOLCHAIN/bin/linux/PkgTool.Core" "$@"
-> ```
-> <b>LD_LIBRARY_PATH</b> must point to the folder that holds <b>libssl.so.1.1</b>; its place inside the unpacked package depends on the distribution.
 
 ## Installation:
 

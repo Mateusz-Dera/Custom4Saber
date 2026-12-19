@@ -14,8 +14,8 @@ STAGE       := $(BUILD)/pkg
 BIN         := $(TOOLCHAIN)/bin/linux
 # PkgTool.Core is a .NET program; this lets it run without the ICU libraries.
 export DOTNET_SYSTEM_GLOBALIZATION_INVARIANT := 1
-# The bundled PkgTool.Core needs OpenSSL 1.1. On newer systems point PKGTOOL at a wrapper that runs
-# it with a libssl1.1 of its own (see README): make PKGTOOL=/path/to/pkgtool.sh
+# The bundled PkgTool.Core needs OpenSSL 1.1. On newer systems set LD_LIBRARY_PATH to a folder with
+# libssl.so.1.1 (see README).
 PKGTOOL     ?= $(BIN)/PkgTool.Core
 
 LIBS        := -lc -lkernel -lc++ -lSceVideoOut -lSceSysmodule -lSceFreeType -lScePad -lSceUserService \
