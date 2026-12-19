@@ -55,14 +55,14 @@ Many maps on BeatSaver are made for mods of the PC game. Those mods do not exist
 ## Build:
 
 > [!Note]
-> The build also needs <b>clang</b>, <b>lld</b>, <b>make</b> and <b>CMake 3.20</b> or newer.<br>
-> The package lands in <b>platform/ps4/app/build/</b>. The game plugin is inside the package.<br>
-> The package tool of the toolchain needs OpenSSL 1.1. If it does not start on your system, give your own wrapper: <b>make PKGTOOL=/path/to/pkgtool.sh</b>.
+> The build also needs <b>clang</b>, <b>lld</b>, <b>llvm-ar</b>, <b>make</b> and <b>CMake 3.20</b> or newer.<br>
+> The package lands in <b>platform/ps4/app/build/</b>. The game plugin is inside the package.
 
-1\. Install the [OpenOrbis PS4 Toolchain](https://github.com/OpenOrbis/OpenOrbis-PS4-Toolchain) and the [GoldHEN Plugins SDK](https://github.com/GoldHEN/GoldHEN_Plugins_SDK) on a Linux PC and set the variables to the folders where you put them.
+1\. Install the [OpenOrbis PS4 Toolchain](https://github.com/OpenOrbis/OpenOrbis-PS4-Toolchain) and the [GoldHEN Plugins SDK](https://github.com/GoldHEN/GoldHEN_Plugins_SDK) on a Linux PC, set the variables to the folders where you put them and build the SDK.
 ```bash
 export OO_PS4_TOOLCHAIN=/path/to/PS4Toolchain
 export GOLDHEN_SDK=/path/to/GoldHEN_Plugins_SDK
+make -C "$GOLDHEN_SDK"
 ```
 
 2\. Clone repository.
@@ -82,7 +82,15 @@ cd ../app
 make
 ```
 
-## Instalation:
+> [!Note]
+> The package tool of the toolchain needs <b>OpenSSL 1.1</b>. If step 4 stops with <b>No usable version of libssl was found</b>, unpack <b>libssl1.1</b> into a folder of its own (no system install needed), save the script below as <b>pkgtool.sh</b>, make it executable and run <b>make PKGTOOL=/path/to/pkgtool.sh</b>.
+
+> ```bash
+> #!/bin/sh
+> LD_LIBRARY_PATH=/path/to/libssl1.1/usr/lib/x86_64-linux-gnu exec "$OO_PS4_TOOLCHAIN/bin/linux/PkgTool.Core" "$@"
+> ```
+
+## Installation:
 
 > [!Important]
 > Needs firmware <b>13.52</b> and Beat Saber <b>2.00</b>. The plugin uses addresses inside this game version; with another version it may not work.
