@@ -89,6 +89,7 @@ make
 > #!/bin/sh
 > LD_LIBRARY_PATH=/path/to/libssl1.1/usr/lib/x86_64-linux-gnu exec "$OO_PS4_TOOLCHAIN/bin/linux/PkgTool.Core" "$@"
 > ```
+> <b>LD_LIBRARY_PATH</b> must point to the folder that holds <b>libssl.so.1.1</b>; its place inside the unpacked package depends on the distribution.
 
 ## Installation:
 
