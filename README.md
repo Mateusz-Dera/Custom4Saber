@@ -87,7 +87,8 @@ make
 ## Installation:
 
 > [!Important]
-> Needs firmware <b>13.52</b> and Beat Saber <b>2.00</b>. The plugin uses addresses inside this game version; with another version it may not work.
+> Needs Beat Saber <b>2.00</b>: the plugin uses addresses inside this game version and turns itself off with another one.<br>
+> Tested on firmware <b>13.52</b> only. Other firmware versions may work.
 
 1\. Copy the built package to the main folder of a USB drive (exFAT or FAT32), plug the drive into the console and install the package: <b>Settings > GoldHEN > Package Installer</b>.
 
