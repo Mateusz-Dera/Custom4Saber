@@ -8,11 +8,13 @@
 #include <unistd.h>
 #include <cstring>
 #include <algorithm>
+#include <map>
 #include <memory>
 #include <mutex>
 #include <set>
 #include <string>
 #include <thread>
+#include <utility>
 #include <vector>
 
 #include <orbis/ImeDialog.h>
@@ -27,6 +29,7 @@
 #include "bscs/beatsaver.hpp"
 #include "bscs/http_guard.hpp"
 #include "bscs/i18n.hpp"
+#include "bscs/import.hpp"
 #include "bscs/fs.hpp"
 #include "bscs/library.hpp"
 #include "bscs/package.hpp"
@@ -35,6 +38,7 @@
 #include "audio.hpp"
 #include "covers.hpp"
 #include "gfx.hpp"
+#include "sandbox.hpp"
 #include "sce_http_client.hpp"
 #include "thread.hpp"
 
@@ -85,6 +89,13 @@ const char* systemLanguageCode(int lang) {
 
 // ---------------------------------------------------------------- state shared with worker threads
 
+// A song in an import folder and where that folder is.
+struct ImportEntry {
+    bscs::ImportItem item;
+    std::string id;     // id of the installed song (bscs::importId)
+    int usb = -1;       // number of the USB drive, or -1 for the console's own disk
+};
+
 struct Shared {
     std::mutex mu;
     std::vector<bscs::MapSummary> results;
@@ -98,8 +109,14 @@ struct Shared {
     std::vector<bscs::SongMeta> installed;
     std::set<std::string> installedIds;
     uint64_t installedBytes = 0;
+    // Own songs found in the import folders, and what happened to the ones the user asked for.
+    std::vector<ImportEntry> imports;
+    std::vector<std::string> importWaiting;      // paths, in the order asked
+    std::string importRunning;                   // path being installed now
+    std::map<std::string, std::string> importErrors;  // path -> error code
 };
 Shared g;
+std::atomic<bool> g_importsDirty{true};
 std::atomic<bool> g_libraryDirty{true};
 std::atomic<bool> g_quit{false};
 
@@ -115,6 +132,85 @@ void refreshLibrary(bscs::SongLibrary& library) {
     g.installed = std::move(list);
     g.installedIds = std::move(ids);
     g.installedBytes = bytes;
+}
+
+// ---------------------------------------------------------------- import of own songs
+
+// The user copies song folders or zip files into a folder with this name: on a USB drive, or on the
+// console's disk next to the other data folders.
+const char* const kImportFolder = "Custom4Saber";
+const char* const kImportDisk = "/data/Custom4Saber";
+
+void refreshImports() {
+    std::vector<ImportEntry> found;
+    auto scan = [&](const std::string& dir, int usb) {
+        for (auto& item : bscs::listImports(dir)) {
+            ImportEntry e;
+            e.id = bscs::importId(item.name);
+            e.item = std::move(item);
+            e.usb = usb;
+            found.push_back(std::move(e));
+        }
+    };
+    int drives = 0;
+    {
+        // USB drives are outside the app sandbox.
+        OutsideSandbox outside;
+        for (int i = 0; outside.ok() && i < 8; ++i) {
+            const std::string drive = "/mnt/usb" + std::to_string(i);
+            if (!bscs::fs::isDir(drive)) continue;
+            ++drives;
+            scan(drive + "/" + kImportFolder, i);
+        }
+    }
+    scan(kImportDisk, -1);
+    static int logged = -1;
+    if (static_cast<int>(found.size()) * 16 + drives != logged) {
+        logged = static_cast<int>(found.size()) * 16 + drives;
+        logf("import: %d songs found, %d USB drives", static_cast<int>(found.size()), drives);
+    }
+    std::lock_guard<std::mutex> lock(g.mu);
+    g.imports = std::move(found);
+}
+
+// Installs the next song the user asked for. Returns false when nothing waits.
+bool importOnce(bscs::DownloadQueue& queue) {
+    ImportEntry e;
+    {
+        std::lock_guard<std::mutex> lock(g.mu);
+        if (g.importWaiting.empty()) return false;
+        const std::string path = g.importWaiting.front();
+        g.importWaiting.erase(g.importWaiting.begin());
+        auto it = std::find_if(g.imports.begin(), g.imports.end(), [&](const ImportEntry& x) { return x.item.path == path; });
+        if (it == g.imports.end()) return true;  // the drive was taken out meanwhile
+        e = *it;
+        g.importRunning = path;
+    }
+    std::string error = "internal";
+    queue.withInstallLock([&] {
+        // A song on a USB drive is read from outside the app sandbox. The install runs inside it again,
+        // so the new files belong to the app like every other song.
+        bscs::Expected<std::string> zip;
+        {
+            std::unique_ptr<OutsideSandbox> outside;
+            if (e.usb >= 0) outside = std::make_unique<OutsideSandbox>();
+            zip = bscs::readImport(e.item);
+        }
+        if (!zip) {
+            error = zip.error;
+            return;
+        }
+        auto r = bscs::installImport(e.item.name, *zip.value, kRoot);
+        error = r ? "" : r.error;
+    });
+    logf("import %s -> %s%s%s", e.item.path.c_str(), e.id.c_str(), error.empty() ? "" : ", error: ", error.c_str());
+    {
+        std::lock_guard<std::mutex> lock(g.mu);
+        g.importRunning.clear();
+        if (!error.empty()) g.importErrors[e.item.path] = error;
+    }
+    g_libraryDirty = true;
+    return true;
 }
 
 void startSearch(bscs::BeatSaverClient& bs, const std::string& query, bscs::SortOrder order,
@@ -159,6 +255,7 @@ struct Pad {
     int handle = -1;
     int32_t user = -1;
     uint32_t now = 0, pressed = 0;
+    uint32_t injected = 0;  // buttons from the remote debugging file, pressed for one frame
     int repeatFrames = 0;
 
     bool init() {
@@ -176,7 +273,8 @@ struct Pad {
         OrbisPadData d;
         std::memset(&d, 0, sizeof(d));
         uint32_t cur = (handle >= 0 && scePadReadState(handle, &d) == 0 && d.connected) ? d.buttons : 0;
-        pressed = cur & ~now;
+        pressed = (cur & ~now) | injected;
+        injected = 0;
         const uint32_t nav = ORBIS_PAD_BUTTON_UP | ORBIS_PAD_BUTTON_DOWN | ORBIS_PAD_BUTTON_LEFT | ORBIS_PAD_BUTTON_RIGHT;
         if ((cur & nav) && (cur & nav) == (now & nav)) {
             if (++repeatFrames > 24 && repeatFrames % 4 == 0) pressed |= cur & nav;
@@ -488,6 +586,7 @@ std::vector<std::string> beatSaberTitles() {
     std::vector<std::string> ids{kKnownGameId};
     static const char kName[] = "\0Beat Saber";  // with the terminating zero: not "Beat Saber Demo"
     const std::string_view needle(kName, sizeof(kName));
+    OutsideSandbox outside;  // the title folders are outside the app sandbox
     for (const std::string& id : bscs::fs::listDir("/user/app")) {
         if (id.size() != 9 || id == kKnownGameId) continue;
         auto sfo = bscs::fs::readFile("/system_data/priv/appmeta/" + id + "/param.sfo");
@@ -534,6 +633,7 @@ const char* installGamePlugin() {
 int main() {
     bscs::fs::makeDirs(bscs::fs::join(kRoot, "CustomLevels"));
     bscs::fs::makeDirs(bscs::fs::join(kRoot, "tmp"));
+    bscs::fs::makeDirs(kImportDisk);
     logf("---- app start ----");
     installCrashHandler();
     logThread("main");
@@ -567,7 +667,7 @@ int main() {
     bscs::DownloadQueue queue(
         http,
         [](std::string_view zip, const bscs::MapSummary& m) {
-            // Game 2.00 reads BeatSaver formats itself: install the files unchanged.
+            // Game 2.00 and later read BeatSaver formats themselves: install the files unchanged.
             return bscs::installPackage(zip, bscs::toSourceMeta(m), kRoot, bscs::InstallMode::Raw);
         },
         bscs::fs::join(kRoot, "queue.json"));
@@ -586,6 +686,8 @@ int main() {
         logThread("worker");
         while (!g_quit) {
             if (g_libraryDirty.exchange(false)) refreshLibrary(library);
+            if (g_importsDirty.exchange(false)) refreshImports();
+            if (importOnce(queue)) continue;
             if (!queue.runOnce()) sceKernelUsleep(300000);
         }
     });
@@ -597,7 +699,7 @@ int main() {
     enum class Screen { List, Detail, Tags };
     Screen screen = Screen::List;
     int tab = 0;
-    int selSearch = 0, topSearch = 0, selSongs = 0, topSongs = 0, selTag = 0;
+    int selSearch = 0, topSearch = 0, selSongs = 0, topSongs = 0, selImport = 0, topImport = 0, selTag = 0;
     bscs::MapSummary detail;
     std::vector<std::string> allTags(std::begin(kKnownTags), std::end(kKnownTags));
     std::set<std::string> pickedTags;
@@ -618,6 +720,7 @@ int main() {
         if (frameNo == 1) logf("start: first frame drawn");
         pad.poll();
         if (frameNo % 120 == 0) g_libraryDirty = true;
+        if (tab == 2 && frameNo % 120 == 0) g_importsDirty = true;  // a drive may come and go
 
         // Snapshot of everything drawn this frame.
         std::vector<bscs::MapSummary> results;
@@ -629,8 +732,16 @@ int main() {
         bool searching, more;
         int page;
         uint64_t installedBytes;
+        std::vector<ImportEntry> imports;
+        std::vector<std::string> importWaiting;
+        std::string importRunning;
+        std::map<std::string, std::string> importErrors;
         {
             std::lock_guard<std::mutex> lock(g.mu);
+            imports = g.imports;
+            importWaiting = g.importWaiting;
+            importRunning = g.importRunning;
+            importErrors = g.importErrors;
             results = g.results;
             installed = g.installed;
             installedIds = g.installedIds;
@@ -706,9 +817,11 @@ int main() {
                 }
             }
         } else {
-            if (pad.hit(ORBIS_PAD_BUTTON_L1) || pad.hit(ORBIS_PAD_BUTTON_R1)) tab = 1 - tab;
+            if (pad.hit(ORBIS_PAD_BUTTON_R1)) tab = (tab + 1) % 3;
+            if (pad.hit(ORBIS_PAD_BUTTON_L1)) tab = (tab + 2) % 3;
+            if (tab == 2 && pad.hit(ORBIS_PAD_BUTTON_L1 | ORBIS_PAD_BUTTON_R1)) g_importsDirty = true;
             int songRows = static_cast<int>(jobs.size() + installed.size());
-            int& sel = tab == 0 ? selSearch : selSongs;
+            int& sel = tab == 0 ? selSearch : tab == 1 ? selSongs : selImport;
             if (pad.hit(ORBIS_PAD_BUTTON_DOWN)) ++sel;
             if (pad.hit(ORBIS_PAD_BUTTON_UP)) --sel;
             if (pad.hit(ORBIS_PAD_BUTTON_UP | ORBIS_PAD_BUTTON_DOWN)) confirmId.clear();
@@ -733,6 +846,15 @@ int main() {
                 }
                 if (more && !searching && !results.empty() && selSearch >= static_cast<int>(results.size()) - 1)
                     startSearch(bs, query, order, tags, page + 1);
+            } else if (tab == 2) {
+                if (pad.hit(ORBIS_PAD_BUTTON_CROSS) && selImport >= 0 && selImport < static_cast<int>(imports.size())) {
+                    const std::string& path = imports[static_cast<size_t>(selImport)].item.path;
+                    std::lock_guard<std::mutex> lock(g.mu);
+                    g.importErrors.erase(path);
+                    if (g.importRunning != path &&
+                        std::find(g.importWaiting.begin(), g.importWaiting.end(), path) == g.importWaiting.end())
+                        g.importWaiting.push_back(path);
+                }
             } else if (selSongs >= 0 && selSongs < songRows) {
                 bool isJob = selSongs < static_cast<int>(jobs.size());
                 std::string id = isJob ? jobs[static_cast<size_t>(selSongs)].map.id
@@ -856,8 +978,8 @@ int main() {
             // Tabs.
             {
                 int x = kMargin;
-                const char* names[2] = {tr("app.tabSearch"), tr("app.tabSongs")};
-                for (int i = 0; i < 2; ++i) {
+                const char* names[3] = {tr("app.tabSearch"), tr("app.tabSongs"), tr("app.tabImport")};
+                for (int i = 0; i < 3; ++i) {
                     std::string label = names[i];
                     if (i == 1) label += " (" + std::to_string(installed.size() + jobs.size()) + ")";
                     int w = gfx::textWidth(36, label);
@@ -872,7 +994,7 @@ int main() {
                                    (query.empty() ? tr("app.queryLatest") : "\"" + query + "\"") + "     " +
                                    tr("app.sortLabel") + ": " + sortText(order) + "     " + tr("app.tagsLabel") + ": " +
                                    (tags.empty() ? tr("app.tagsAny") : joinTags(tags));
-                gfx::text(kMargin + 520, 180, 26, kDim, line, gfx::kWidth - 2 * kMargin - 520);
+                gfx::text(kMargin + 700, 180, 26, kDim, line, gfx::kWidth - 2 * kMargin - 700);
                 listCount = static_cast<int>(results.size());
                 clampList(listCount, selSearch, topSearch);
                 for (int i = 0; i < kRowsVisible && topSearch + i < listCount; ++i) {
@@ -897,10 +1019,10 @@ int main() {
                     gfx::text(kMargin + 32, results.empty() ? kListTop + 60 : kListTop + kRowsVisible * kRowH + 30, 30,
                               searchError.empty() ? kDim : kBad, s);
                 }
-            } else {
+            } else if (tab == 1) {
                 std::string line = texts().format("app.songsCount", {{"n", std::to_string(installed.size())}}) +
                                    "   ·   " + megabytes(installedBytes);
-                gfx::text(kMargin + 520, 180, 26, kDim, line);
+                gfx::text(kMargin + 700, 180, 26, kDim, line);
                 listCount = static_cast<int>(jobs.size() + installed.size());
                 clampList(listCount, selSongs, topSongs);
                 for (int i = 0; i < kRowsVisible && topSongs + i < listCount; ++i) {
@@ -918,9 +1040,11 @@ int main() {
                     } else {
                         const bscs::SongMeta& s = installed[idx - jobs.size()];
                         r.title = s.songName + (s.songAuthor.empty() ? "" : "  –  " + s.songAuthor);
+                        // An own song has no length from BeatSaver.
                         r.sub = s.mapper + "   ·   " + std::to_string(static_cast<int>(s.bpm + 0.5)) + " BPM   ·   " +
-                                duration(s.durationSec) + "   ·   " + megabytes(s.sizeBytes) + "   ·   " +
+                                (s.own ? "" : duration(s.durationSec) + "   ·   ") + megabytes(s.sizeBytes) + "   ·   " +
                                 joinDiffs(s.difficulties);
+                        if (s.own) r.tags = tr("app.own");
                         if (!s.coverFile.empty())
                             r.cover = covers.local(s.id, bscs::fs::join(bscs::fs::join(bscs::fs::join(kRoot, "CustomLevels"), s.id), s.coverFile));
                         bool confirming = confirmId == s.id;
@@ -930,16 +1054,47 @@ int main() {
                     drawRow(i, r, topSongs + i == selSongs);
                 }
                 if (listCount == 0) gfx::text(kMargin + 32, kListTop + 60, 30, kDim, tr("app.nothingHere"));
+            } else {
+                listCount = static_cast<int>(imports.size());
+                clampList(listCount, selImport, topImport);
+                for (int i = 0; i < kRowsVisible && topImport + i < listCount; ++i) {
+                    const ImportEntry& e = imports[static_cast<size_t>(topImport + i)];
+                    Row r;
+                    r.title = e.item.name;
+                    r.sub = e.usb < 0 ? std::string(tr("app.importDisk"))
+                                      : texts().format("app.importUsb", {{"n", std::to_string(e.usb)}});
+                    if (e.item.zip) r.sub += "   ·   zip";
+                    const auto err = importErrors.find(e.item.path);
+                    if (e.item.path == importRunning) {
+                        r.state = tr("app.installing");
+                        r.stateColor = kWarn;
+                    } else if (std::find(importWaiting.begin(), importWaiting.end(), e.item.path) != importWaiting.end()) {
+                        r.state = tr("app.waiting");
+                        r.stateColor = kWarn;
+                    } else if (err != importErrors.end()) {
+                        r.state = tr("app.failed");
+                        r.stateColor = kBad;
+                        r.sub = errorText(err->second);
+                    } else if (installedIds.count(e.id)) {
+                        r.state = tr("app.imported");
+                        r.stateColor = kGood;
+                    }
+                    drawRow(i, r, topImport + i == selImport);
+                }
+                if (listCount == 0) {
+                    gfx::text(kMargin + 32, kListTop + 60, 30, kDim, tr("app.importEmpty1"));
+                    gfx::text(kMargin + 32, kListTop + 110, 30, kDim, tr("app.importEmpty2"));
+                }
             }
             // Scroll position.
             if (listCount > kRowsVisible) {
                 int trackH = kRowsVisible * kRowH - 8;
                 int barH = trackH * kRowsVisible / listCount;
-                int top = tab == 0 ? topSearch : topSongs;
+                int top = tab == 0 ? topSearch : tab == 1 ? topSongs : topImport;
                 gfx::rect(gfx::kWidth - kMargin + 16, kListTop + (trackH - barH) * top / (listCount - kRowsVisible), 6,
                           barH, kDim);
             }
-            hint = tab == 0 ? tr("app.hintSearch") : tr("app.hintSongs");
+            hint = tab == 0 ? tr("app.hintSearch") : tab == 1 ? tr("app.hintSongs") : tr("app.hintImport");
         }
         // Footer.
         gfx::text(kMargin, gfx::kHeight - 100, 28, kDim, hint);
@@ -955,6 +1110,27 @@ int main() {
         }
         if (!rawHttp.ok()) gfx::text(kMargin, 140, 24, kBad, "HTTP: " + rawHttp.initError());
 
+        // Remote debugging: a file "pad" in the data folder holds button names (L1 R1 L2 R2 UP DOWN LEFT
+        // RIGHT CROSS CIRCLE SQUARE TRIANGLE); one is pressed every half second.
+        if (frameNo % 30 == 0) {
+            const std::string flag = bscs::fs::join(kRoot, "pad");
+            if (auto keys = bscs::fs::readFile(flag)) {
+                static const std::pair<const char*, uint32_t> kNames[] = {
+                    {"L1", ORBIS_PAD_BUTTON_L1}, {"R1", ORBIS_PAD_BUTTON_R1}, {"L2", ORBIS_PAD_BUTTON_L2},
+                    {"R2", ORBIS_PAD_BUTTON_R2}, {"UP", ORBIS_PAD_BUTTON_UP}, {"DOWN", ORBIS_PAD_BUTTON_DOWN},
+                    {"LEFT", ORBIS_PAD_BUTTON_LEFT}, {"RIGHT", ORBIS_PAD_BUTTON_RIGHT}, {"CROSS", ORBIS_PAD_BUTTON_CROSS},
+                    {"CIRCLE", ORBIS_PAD_BUTTON_CIRCLE}, {"SQUARE", ORBIS_PAD_BUTTON_SQUARE},
+                    {"TRIANGLE", ORBIS_PAD_BUTTON_TRIANGLE}};
+                const size_t from = keys->find_first_not_of(" \r\n\t");
+                const size_t to = from == std::string::npos ? from : keys->find_first_of(" \r\n\t", from);
+                const std::string key = from == std::string::npos ? "" : keys->substr(from, to == std::string::npos ? to : to - from);
+                for (const auto& n : kNames)
+                    if (key == n.first) pad.injected = n.second;
+                const std::string rest = to == std::string::npos ? "" : keys->substr(to);
+                if (rest.find_first_not_of(" \r\n\t") == std::string::npos) ::unlink(flag.c_str());
+                else bscs::fs::writeFile(flag, rest);
+            }
+        }
         // Remote debugging: an empty file "shot" in the data folder asks for a picture of this frame.
         if (frameNo % 15 == 0) {
             const std::string flag = bscs::fs::join(kRoot, "shot");

@@ -19,6 +19,12 @@ std::optional<SongMeta> SongLibrary::find(const std::string& id) const {
     if (j.is_discarded()) return std::nullopt;
     auto m = songMetaFromJson(j);
     if (!m || m->id != id) return std::nullopt;
+    if (m->sizeBytes == 0) {
+        // Songs installed by an older version have no stored size: measure the folder, without bscs.json.
+        const std::string dir = fs::join(songsDir(), id);
+        const uint64_t all = fs::treeSize(dir), meta = fs::treeSize(fs::join(dir, kMetaFile));
+        m->sizeBytes = all > meta ? all - meta : 0;
+    }
     return m;
 }
 

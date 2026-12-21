@@ -17,23 +17,10 @@ static bool g_nx_noodle = true;
 static bool g_nx_noodle_cfg = true, g_nx_chroma = true, g_nx_allmods;
 
 
-// Offsets from dump.cs (VERIFIED there, not on the console).
-enum { NX_OBJ_BEAT = 0x20,       // BeatmapObjectData.beat
-       NX_OBJ_ROTATION = 0x24,   // BeatmapObjectData.rotation (int, degrees)
-       NX_ND_GAMEPLAY = 0x28,    // NoteData.gameplayType: 0 normal, 1 bomb
-       NX_ND_SCORING = 0x2C,     // NoteData.scoringType: -1 = Ignore
-       NX_ND_FLIP_Y = 0x50,      // NoteData.flipYSide
-       NX_LIST_ITEMS = 0x10, NX_LIST_SIZE = 0x18,  // System.Collections.Generic.List<T>
+// Layout of the IL2CPP runtime and the .NET library (not of the game). Game fields are in fields.h.
+enum { NX_LIST_ITEMS = 0x10, NX_LIST_SIZE = 0x18,  // System.Collections.Generic.List<T>
        NX_ARR_LEN = 0x18, NX_ARR_DATA = 0x20,      // Il2CppArray
-       NX_STR_LEN = 0x10, NX_STR_CHARS = 0x14,     // Il2CppString (UTF-16)
-       NX_SAVE_BEAT = 0x10, NX_SAVE_LINE = 0x14, NX_SAVE_LAYER = 0x18,  // save data items of both versions
-       NX_V3_COLOR_NOTES = 0x28, NX_V3_BOMB_NOTES = 0x30, NX_V3_OBSTACLES = 0x38,  // BeatmapSaveDataVersion3.BeatmapSaveData
-       NX_V2_NOTES = 0x20, NX_V2_OBSTACLES = 0x38,  // BeatmapSaveDataVersion2_6_0AndEarlier.BeatmapSaveData
-       NX_NC_NOTE_DATA = 0x78,   // NoteController._noteData
-       NX_GNC_BIG_CUT = 0x88, NX_GNC_SMALL_CUT = 0x90,  // GameNoteController._bigCuttableBySaberList, _small...
-       NX_BNC_CUT = 0x88,        // BombNoteController._cuttableBySaber
-       NX_OC_BOUNDS_EXTENTS = 0xB0,  // ObstacleController._bounds (0xA4: centre, then extents)
-       NX_BOM_NOTE_WAS_CUT = 0x30 }; // BeatmapObjectManager.noteWasCutEvent
+       NX_STR_LEN = 0x10, NX_STR_CHARS = 0x14 };   // Il2CppString (UTF-16)
 
 enum { NX_F_POSX = 1 << 0, NX_F_POSY = 1 << 1, NX_F_W = 1 << 2, NX_F_H = 1 << 3, NX_F_LEN = 1 << 4,
        NX_F_FAKE = 1 << 5, NX_F_UNINT = 1 << 6, NX_F_GRAV = 1 << 7, NX_F_LOOK = 1 << 8, NX_F_FLIPX = 1 << 9,
@@ -1460,10 +1447,13 @@ static void nx_bind_list(void *list, int kind) {
         return;
     }
     void **data = (void **)((char *)arr + NX_ARR_DATA);
+    // save data items: the offsets depend on the version and the kind (arcs and chains: the line is not compared)
+    int32_t obeat = !g_nx.v2 ? NX_V3_BEAT : kind == NX_K_OBST ? NX_V2O_TIME : NX_V2N_TIME;
+    int32_t oline = g_nx.v2 ? (kind == NX_K_OBST ? NX_V2O_LINE : NX_V2N_LINE) : kind == NX_K_BOMB ? NX_V3B_X : kind == NX_K_OBST ? NX_V3O_X : NX_V3N_X;
     for (int i = 0; i < size; i++) {
         const struct nx_item *it = &g_nx.items[kind][i];
         void *s = data[i];
-        if (!s || !nx_same_beat(ME_F(s, NX_SAVE_BEAT), it->beat) || (it->line != INT32_MIN && ME_I(s, NX_SAVE_LINE) != it->line)) bad++;
+        if (!s || !nx_same_beat(ME_F(s, obeat), it->beat) || (it->line != INT32_MIN && ME_I(s, oline) != it->line)) bad++;
     }
     if (bad) { slog("custom data: %s OFF for this level: %d of %d differ from the file", nx_kind_name[kind], bad, size); return; }
     for (int i = 0; i < size; i++) {
@@ -1765,17 +1755,16 @@ static void nx_mods(void *json, int difficulty) {
 typedef void (*GcInstall_t)(void *self, void *mi);
 static GcInstall_t o_GcInstall;
 static void hk_GcInstall(void *self, void *mi) {
-    void *sd = self ? *(void **)((char *)self + 0x78) : NULL;
-    void *scheme = sd ? *(void **)((char *)sd + 0x68) : NULL;
-    struct song *s = scheme ? find_song(*(void **)((char *)sd + 0x20)) : NULL;
-    const struct diff *d = s && !strcmp(s->levelId, g_cur_level) ? cur_diff(*(void **)((char *)sd + 0x10), ME_I(sd, 0x18), 0) : NULL;
+    void *sd = self ? *(void **)((char *)self + GC_SETUP_DATA) : NULL;
+    void *scheme = sd ? *(void **)((char *)sd + GCS_COLOR_SCHEME) : NULL;
+    struct song *s = scheme ? find_song(*(void **)((char *)sd + GCS_BEATMAP_KEY + BK_LEVELID)) : NULL;  // BeatmapKey is a struct read in place
+    const struct diff *d = s && !strcmp(s->levelId, g_cur_level) ? cur_diff(*(void **)((char *)sd + GCS_BEATMAP_KEY + BK_CHARACTERISTIC), ME_I(sd, GCS_BEATMAP_KEY + BK_DIFFICULTY), 0) : NULL;
     if (sd && !s) g_nx_noodle = false;  // not a custom level: no rule of the mod may stay on from the last one
     if (s && !d) slog("map colours: the difficulty of %s was not found, colours unchanged", s->levelId);
     void *copy = d && d->cols ? p_object_new(p_object_get_class(scheme)) : NULL;
     if (copy) {
-        enum { CS_A = 0x34, CS_B = 0x44, CS_WALL = 0x54, CS_ENV0 = 0x68, CS_ENV1 = 0x78, CS_ENVW = 0x88, CS_BOOST = 0x98, CS_ENV0B = 0x9C, CS_ENV1B = 0xAC,
-               CS_ENVWB = 0xBC, CS_END = 0xCC };
-        static const int at[DC_N] = { CS_A, CS_B, CS_ENV0, CS_ENV1, CS_ENV0B, CS_ENV1B, CS_WALL, CS_ENVW, CS_ENVWB };
+        enum { CS_END = 0xCC };  // size of a ColorScheme object
+        const int32_t at[DC_N] = { CS_A, CS_B, CS_ENV0, CS_ENV1, CS_ENV0B, CS_ENV1B, CS_WALL, CS_ENVW, CS_ENVWB };
         char *n = copy;
         memcpy(n + 0x10, (char *)scheme + 0x10, CS_END - 0x10);
         bool has[DC_N];
@@ -1789,7 +1778,7 @@ static void hk_GcInstall(void *self, void *mi) {
         if (!has[DC_ENV1B]) memcpy(n + CS_ENV1B, n + CS_ENV1, 16);
         if (!has[DC_ENVWB]) memcpy(n + CS_ENVWB, n + CS_ENVW, 16);
         *(uint8_t *)(n + CS_BOOST) = 1;
-        *(void **)((char *)sd + 0x68) = copy;
+        *(void **)((char *)sd + GCS_COLOR_SCHEME) = copy;
         slog("map colours: %s%s%s%s%s%s%sfrom Info.dat put into a copy of the level's colour scheme", has[DC_LEFT] ? "left " : "",
              has[DC_RIGHT] ? "right " : "", has[DC_ENV0] ? "light-left " : "", has[DC_ENV1] ? "light-right " : "",
              has[DC_ENV0B] ? "boost-left " : "", has[DC_ENV1B] ? "boost-right " : "", has[DC_WALL] ? "wall " : "");
@@ -1879,15 +1868,15 @@ static void nx_v3_notes(void *beatmap, void *save) {
                 int best = -1;
                 for (int i = 0; k >= 0 && i < n[k]; i++) {
                     void *sv = data[k][i];
-                    if (used[k][i] || !sv || !nx_same_beat(ME_F(sv, NX_SAVE_BEAT), ME_F(it, NX_OBJ_BEAT))) continue;
-                    if (k == 0 && ME_I(sv, 0x20) != ME_I(it, ND_COLOR)) continue;  // c: 0 = saber A, 1 = saber B
+                    if (used[k][i] || !sv || !nx_same_beat(ME_F(sv, NX_V3_BEAT), ME_F(it, NX_OBJ_BEAT))) continue;
+                    if (k == 0 && ME_I(sv, NX_V3N_COLOR) != ME_I(it, ND_COLOR)) continue;  // c: 0 = saber A, 1 = saber B
                     if (best < 0) best = i;
-                    if (ME_I(sv, NX_SAVE_LINE) == ME_I(it, ND_LINE) && ME_I(sv, NX_SAVE_LAYER) == ME_I(it, ND_LAYER)) { best = i; break; }
+                    if (ME_I(sv, k ? NX_V3B_X : NX_V3N_X) == ME_I(it, ND_LINE) && ME_I(sv, k ? NX_V3B_Y : NX_V3N_Y) == ME_I(it, ND_LAYER)) { best = i; break; }
                 }
                 if (best >= 0) {
                     void *sv = data[k][best];
                     used[k][best] = 1; matched++;
-                    me_fix_note(it, ME_I(sv, NX_SAVE_LINE), ME_I(sv, NX_SAVE_LAYER), k == 0 ? ME_I(sv, 0x24) : 0, k == 0);
+                    me_fix_note(it, ME_I(sv, k ? NX_V3B_X : NX_V3N_X), ME_I(sv, k ? NX_V3B_Y : NX_V3N_Y), k == 0 ? ME_I(sv, NX_V3N_DIR) : 0, k == 0);
                     nx_converted(it, sv);
                 } else if (k >= 0) missed++;
             }
@@ -1908,7 +1897,7 @@ static const struct ev_col *ev_get_in(const struct ev_tab *t, void *ev) {
     for (unsigned i = (unsigned)(((uintptr_t)ev >> 4) * 2654435761u) & (cap - 1), n = 0; n < cap; i = (i + 1) & (cap - 1), n++) {
         if (tab[i].key == ev) {
             const struct ev_col *k = tab[i].c;
-            return k && k->type == ME_I(ev, 0x34) && k->value == ME_I(ev, 0x38) && k->time == ME_F(ev, 0x10) ? k : NULL;
+            return k && k->type == ME_I(ev, BEV_TYPE) && k->value == ME_I(ev, BEV_VALUE) && k->time == ME_F(ev, BDI_TIME) ? k : NULL;
         }
         if (!tab[i].key) return NULL;
     }
@@ -1968,10 +1957,10 @@ static void ev_drop_defaults(void *beatmap) {
     void *node = head; int guard = 0, off = 0;
     do {
         void *it = *(void **)((char *)node + oitem);
-        if (it && ME_F(it, 0x10) > 0.0005f) break;  // the list is in time order
+        if (it && ME_F(it, BDI_TIME) > 0.0005f) break;  // the list is in time order
         if (it && is_class(it, "BasicBeatmapEventData", &g_k_bev)) {
-            int type = ME_I(it, 0x34);
-            if ((type == 0 || type == 4) && ME_I(it, 0x38) == 1 && !in_file[type == 4]) { ME_I(it, 0x38) = 0; off++; }
+            int type = ME_I(it, BEV_TYPE);
+            if ((type == 0 || type == 4) && ME_I(it, BEV_VALUE) == 1 && !in_file[type == 4]) { ME_I(it, BEV_VALUE) = 0; off++; }
         }
         node = *(void **)((char *)node + onext);
     } while (node && node != head && ++guard < 4096);
@@ -2012,8 +2001,8 @@ static void ev_match(void *beatmap, float bpm) {
         do {
             void *it = *(void **)((char *)node + oitem);
             if (it && is_class(it, "BasicBeatmapEventData", &g_k_bev)) {
-                int type = ME_I(it, 0x34), value = ME_I(it, 0x38);
-                float time = ME_F(it, 0x10);
+                int type = ME_I(it, BEV_TYPE), value = ME_I(it, BEV_VALUE);
+                float time = ME_F(it, BDI_TIME);
                 if (type >= 0 && type < TYPES) {
                     int j = cur[type];
                     while (j < g_evf.n && g_evf.items[j].type != type) j++;
@@ -2052,9 +2041,9 @@ typedef void (*ChLight_t)(void *self, void *ev, void *mi);
 static ChLight_t o_ChLight;
 // Running gradients, one per light effect at most. A new event for the same effect ends its gradient (as in the mod).
 static void ch_light_set(void *self, const float *rgba, float base_a) {
-    void *tween = *(void **)((char *)self + 0x90);
-    float *cols[4] = { tween ? (float *)((char *)tween + 0x48) : NULL, tween ? (float *)((char *)tween + 0x58) : NULL,
-                       (float *)((char *)self + 0x98), (float *)((char *)self + 0xA8) };
+    void *tween = *(void **)((char *)self + CH_LSE_TWEEN);
+    float *cols[4] = { tween ? (float *)((char *)tween + TW_FROM) : NULL, tween ? (float *)((char *)tween + TW_TO) : NULL,
+                       (float *)((char *)self + CH_LSE_ALT_FROM), (float *)((char *)self + CH_LSE_ALT_TO) };  // the tween's fromValue and toValue: generic class: stays fixed
     for (int i = 0; i < 4; i++) if (cols[i]) { memcpy(cols[i], rgba, 12); if (base_a >= 0) cols[i][3] = base_a * rgba[3]; else cols[i][3] *= rgba[3]; }
     static const MethodInfo *m_set;
     if (!m_set) m_set = p_class_get_method_from_name(p_object_get_class(self), "SetColor", 1);
@@ -2169,7 +2158,7 @@ static void *ch_light_transform(void *light) {
     Il2CppClass *k = p_object_get_class(light);
     if (k != k_last) { k_last = k; m_last = p_class_get_method_from_name(k, "get_transform", 0); }
     if (m_last) return invoke("get_transform", m_last, light, NULL);
-    void *parent = *(void **)((char *)light + 0x28);  // LightWithIds.LightWithId._parentLightWithIds
+    void *parent = *(void **)((char *)light + CH_LWI_PARENT);  // LightWithIds.LightWithId._parentLightWithIds
     return parent ? call0(parent, "get_transform") : NULL;
 }
 static const uint8_t *ch_prop_sets(void *list, void *items, int count, int *sets) {
@@ -2221,22 +2210,23 @@ static void ch_one_apply(void *light, int kind, const float *dark, const float *
     else ch_one_set(light, normal, normal, 0);
 }
 static void ch_light_ids(void *self, const struct ev_col *e) {
-    void *mgr = *(void **)((char *)self + 0x70);
-    void *arr = mgr ? *(void **)((char *)mgr + 0x28) : NULL;
-    int group = ME_I(self, 0x68), ngroups = arr ? ME_I(arr, 0x18) : 0;
+    void *mgr = *(void **)((char *)self + CH_LSE_MANAGER);
+    void *arr = mgr ? *(void **)((char *)mgr + CH_LWM_LIGHTS) : NULL;
+    int group = ME_I(self, CH_LSE_LIGHTS_ID), ngroups = arr ? ME_I(arr, 0x18) : 0;
     void *list = arr && group >= 0 && group < ngroups ? ((void **)((char *)arr + 0x20))[group] : NULL;
     void *items = list ? *(void **)((char *)list + 0x10) : NULL;
     int count = list && items ? ME_I(list, 0x18) : 0;
     int v = e->value, kind = v <= 0 ? 0 : (v - 1) % 4 + 1;  // 0 off, 1 on, 2 flash, 3 fade, 4 transition
-    float normal[4], high[4], off = ME_F(self, 0x60);
+    float normal[4], high[4], off = ME_F(self, CH_LSE_OFF_INTENSITY);
     if (e->own_col) { memcpy(normal, e->col, 16); memcpy(high, e->col, 16); high[3] *= 1.2f; }
     else if (v >= 9) { normal[0] = normal[1] = normal[2] = 1; normal[3] = 0.75f; memcpy(high, normal, 16); high[3] = 1; }
     else {
         // VERIFIED on the console (the game's own tween for plain events): values 1-4 take _lightColor0 (0x20),
         // values 5-8 take _lightColor1 (0x28).
-        int boost = *(uint8_t *)((char *)self + 0xB8) ? 0x20 : 0, one = v >= 5 && v <= 8 ? 8 : 0;
-        ch_so_color(*(void **)((char *)self + 0x20 + boost + one), normal);
-        ch_so_color(*(void **)((char *)self + 0x30 + boost + one), high);
+        int boost = *(uint8_t *)((char *)self + CH_LSE_BOOST) ? 2 : 0, one = v >= 5 && v <= 8 ? 1 : 0;
+        const int32_t lc[4] = { CH_LSE_LIGHT0, CH_LSE_LIGHT1, CH_LSE_LIGHT0_BOOST, CH_LSE_LIGHT1_BOOST }, hc[4] = { CH_LSE_HIGH0, CH_LSE_HIGH1, CH_LSE_HIGH0_BOOST, CH_LSE_HIGH1_BOOST };
+        ch_so_color(*(void **)((char *)self + lc[boost + one]), normal);
+        ch_so_color(*(void **)((char *)self + hc[boost + one]), high);
     }
     float dark[4] = { normal[0], normal[1], normal[2], kind == 0 ? off * normal[3] : 0 };
     if (kind == 0) dark[3] = off;
@@ -2281,10 +2271,10 @@ typedef void (*ChRing_t)(void *self, void *ev, void *mi);
 static ChRing_t o_ChRing, o_ChLaser;
 static void hk_ChRing(void *self, void *ev, void *mi) {
     const struct ev_col *e = self ? ev_get(ev) : NULL;
-    void *fx = e && e->x.f ? *(void **)((char *)self + 0x20) : NULL;
+    void *fx = e && e->x.f ? *(void **)((char *)self + CH_RING_EFFECT) : NULL;
     if (!fx) { o_ChRing(self, ev, mi); return; }
     const struct ev_extra *x = &e->x;
-    float rot = ME_F(self, 0x2C), step = ME_F(self, 0x30), speed = ME_F(self, 0x3C); int prop = ME_I(self, 0x38);
+    float rot = ME_F(self, CH_RING_ROTATION), step = ME_F(self, CH_RING_STEP), speed = ME_F(self, CH_RING_SPEED); int prop = ME_I(self, CH_RING_PROP);
     bool big = rot <= 45.0f;
     if (((x->f & XR_FILTER_BIG) && !big) || ((x->f & XR_FILTER_SMALL) && big)) return;
     if (x->f & XR_ROT) rot = x->rot;
@@ -2297,9 +2287,9 @@ static void hk_ChRing(void *self, void *ev, void *mi) {
     static unsigned flip;
     bool right = (x->f & XR_DIR) ? x->dir == 1 : (flip++ & 1);
     if ((x->f & XR_COUNTER) && big) right = !right;
-    if (x->f & XR_RESET) { right = false; rot = ME_F(self, 0x2C); step = 0; prop = 50; speed = 50; }  // as in the mod: all rings line up fast
-    float (*first)(void *, const MethodInfo *) = AT(0x1C9FE90);                       // GetFirstRingDestinationRotationAngle
-    void (*add)(void *, float, float, int, float, const MethodInfo *) = AT(0x1C9FA50);  // AddRingRotationEffect
+    if (x->f & XR_RESET) { right = false; rot = ME_F(self, CH_RING_ROTATION); step = 0; prop = 50; speed = 50; }  // as in the mod: all rings line up fast
+    float (*first)(void *, const MethodInfo *) = AT(T[T_X_RING_FIRST].rva);                       // GetFirstRingDestinationRotationAngle
+    void (*add)(void *, float, float, int, float, const MethodInfo *) = AT(T[T_X_RING_ADD].rva);  // AddRingRotationEffect
     float dest = first(fx, NULL) + rot * (right ? -1.0f : 1.0f);
     add(fx, dest, step, prop, speed, NULL);
     if (g_ch_ring_n++ < 6) slog("Chroma rings: %s rings turn to %.1f degrees, step %.2f, propagation %d, speed %.2f (flags 0x%x)", big ? "big" : "small",
@@ -2311,7 +2301,7 @@ static void hk_ChRing(void *self, void *ev, void *mi) {
 static void hk_ChLaser(void *self, void *ev, void *mi) {
     const struct ev_col *e = self ? ev_get(ev) : NULL;
     if (!e || !e->x.f) { o_ChLaser(self, ev, mi); return; }
-    void *tr = *(void **)((char *)self + 0x50);
+    void *tr = *(void **)((char *)self + CH_LASER_TRANSFORM);
     float keep[4]; bool kept = false;
     if ((e->x.f & XR_LOCK) && tr) {
         Il2CppObject *q = call0(tr, "get_localRotation");
@@ -2324,16 +2314,16 @@ static void hk_ChLaser(void *self, void *ev, void *mi) {
         void *a[1] = { keep };
         if (m_set) invoke("Transform.set_localRotation", m_set, tr, a);
     }
-    float speed = ME_F(self, 0x68);
+    float speed = ME_F(self, CH_LASER_SPEED);
     if (e->value != 0) {
         // the game's speed for this value gives the degrees per unit (20 times the effect's own multiplier)
         float abs_speed = speed < 0 ? -speed : speed, unit = abs_speed / (float)e->value;
         float mag = (e->x.f & XR_PRECISE) ? e->x.precise * unit : abs_speed;
         float sign = (e->x.f & XR_DIR) ? (e->x.dir == 1 ? 1.0f : -1.0f) : (speed < 0 ? -1.0f : 1.0f);
-        ME_F(self, 0x68) = mag * sign;
+        ME_F(self, CH_LASER_SPEED) = mag * sign;
     }
     if (g_ch_laser_n++ < 6) slog("Chroma laser: event type %d value %d, speed %.1f -> %.1f degrees per second%s (flags 0x%x)", e->type, e->value,
-                                 speed, ME_F(self, 0x68), kept ? ", position kept" : "", e->x.f);
+                                 speed, ME_F(self, CH_LASER_SPEED), kept ? ", position kept" : "", e->x.f);
 }
 static void hk_ChLight(void *self, void *ev, void *mi) {
     const struct ev_col *e = self ? ev_get(ev) : NULL;
@@ -2341,17 +2331,17 @@ static void hk_ChLight(void *self, void *ev, void *mi) {
     o_ChLight(self, ev, mi);
     if (!self) return;
     for (int i = 0; i < 32; i++) if (g_ch_grad[i].self == self) g_ch_grad[i].self = NULL;
-    void *tween = *(void **)((char *)self + 0x90);
+    void *tween = *(void **)((char *)self + CH_LSE_TWEEN);
     if (!e || !e->own_col) {
         static unsigned plain;
         if (g_ev_orig.e && tween && plain++ < 24) {
-            const float *f = (const float *)((char *)tween + 0x48), *t = (const float *)((char *)tween + 0x58);
-            slog("light without own colour at %.2f s: event value %d, game colour %.2f %.2f %.2f %.2f -> %.2f %.2f %.2f %.2f", g_song_time, ev ? ME_I(ev, 0x38) : -1,
+            const float *f = (const float *)((char *)tween + TW_FROM), *t = (const float *)((char *)tween + TW_TO);
+            slog("light without own colour at %.2f s: event value %d, game colour %.2f %.2f %.2f %.2f -> %.2f %.2f %.2f %.2f", g_song_time, ev ? ME_I(ev, BEV_VALUE) : -1,
                  f[0], f[1], f[2], f[3], t[0], t[1], t[2], t[3]);
         }
         return;
     }
-    float base_a = tween ? ME_F(tween, 0x48 + 12) : 1;
+    float base_a = tween ? ME_F(tween, TW_FROM + 12) : 1;
     ch_light_set(self, e->col, -1);
     if (e->g.on) {
         for (int i = 0; i < 32; i++) if (!g_ch_grad[i].self) {
@@ -2374,7 +2364,7 @@ static void hk_ChLight(void *self, void *ev, void *mi) {
 static Il2CppClass *g_k_slider;
 static unsigned g_sl_arcs, g_sl_chains;
 static void nx_v3_sliders(void *beatmap, void *save) {
-    void *lists[2] = { *(void **)((char *)save + 0x40), *(void **)((char *)save + 0x48) };
+    void *lists[2] = { *(void **)((char *)save + NX_V3_SLIDERS), *(void **)((char *)save + NX_V3_BURST_SLIDERS) };
     void **data[2] = { NULL, NULL }; int n[2] = { 0, 0 }; uint8_t *used[2] = { NULL, NULL };
     g_sl_arcs = g_sl_chains = 0;
     if (!g_nx.ok[NX_K_ARC]) lists[0] = NULL;
@@ -2397,13 +2387,13 @@ static void nx_v3_sliders(void *beatmap, void *save) {
         do {
             void *it = *(void **)((char *)node + oitem);
             if (it && is_class(it, "SliderData", &g_k_slider)) {
-                int k = ME_I(it, 0x2C) == 1 ? 1 : 0, best = -1;  // SliderData.sliderType: 1 = burst (a chain)
+                int k = ME_I(it, SLD_TYPE) == 1 ? 1 : 0, best = -1;  // SliderData.sliderType: 1 = burst (a chain)
                 for (int i = 0; i < n[k]; i++) {
                     void *sv = data[k][i];
-                    if (used[k][i] || !sv || !nx_same_beat(ME_F(sv, NX_SAVE_BEAT), ME_F(it, NX_OBJ_BEAT))) continue;
-                    if (ME_I(sv, 0x14) != ME_I(it, 0x28)) continue;  // colour
+                    if (used[k][i] || !sv || !nx_same_beat(ME_F(sv, NX_V3_BEAT), ME_F(it, NX_OBJ_BEAT))) continue;
+                    if (ME_I(sv, NX_V3S_COLOR) != ME_I(it, SLD_COLOR)) continue;  // colour
                     if (best < 0) best = i;
-                    if (ME_I(sv, 0x18) == ME_I(it, 0x38) && ME_I(sv, 0x1C) == ME_I(it, 0x3C)) { best = i; break; }
+                    if (ME_I(sv, NX_V3S_X) == ME_I(it, SLD_HEAD_LINE) && ME_I(sv, NX_V3S_Y) == ME_I(it, SLD_HEAD_LAYER)) { best = i; break; }
                 }
                 if (best < 0) { missed++; }
                 else {
@@ -2438,8 +2428,8 @@ static void *hk_NxV3Save(void *save, void *lightshow, int difficulty, float bpm,
         nx_bind_list(*(void **)((char *)save + NX_V3_COLOR_NOTES), NX_K_NOTE);
         nx_bind_list(*(void **)((char *)save + NX_V3_BOMB_NOTES), NX_K_BOMB);
         nx_bind_list(*(void **)((char *)save + NX_V3_OBSTACLES), NX_K_OBST);
-        nx_bind_list(*(void **)((char *)save + 0x40), NX_K_ARC);    // BeatmapSaveData.sliders
-        nx_bind_list(*(void **)((char *)save + 0x48), NX_K_CHAIN);  // BeatmapSaveData.burstSliders
+        nx_bind_list(*(void **)((char *)save + NX_V3_SLIDERS), NX_K_ARC);    // BeatmapSaveData.sliders
+        nx_bind_list(*(void **)((char *)save + NX_V3_BURST_SLIDERS), NX_K_CHAIN);  // BeatmapSaveData.burstSliders
         g_nx.bound = true;
     }
     void *r = o_NxV3Save(save, lightshow, difficulty, bpm, designated, keywords, groups, s0, s1, s2, s3);
@@ -2605,11 +2595,11 @@ static void nx_event(const char *what, void *nc, const struct nx_entry *e, const
     if (g_nx_evlog >= 200 && (what[0] != 'M' || g_nx_evlog >= 1200)) return;  // misses are logged longer
     g_nx_evlog++;
     void *data = nc ? *(void **)((char *)nc + NX_NC_NOTE_DATA) : NULL;
-    const uint8_t *b = info ? (const uint8_t *)info + 8 : NULL;
-    const float *p = info ? (const float *)((const char *)info + 0x78) : NULL;
+    const uint8_t *b = info ? (const uint8_t *)info : NULL;
+    const float *p = info ? (const float *)((const char *)info + NCI_NOTE_POSITION) : NULL;
     slog("note %s: time %.2f flags %x%s speedOK %d dirOK %d typeOK %d dirDeviation %.0f at %.2f %.2f %.2f", what,
-         data ? ME_F(data, 0x10) : -1, e ? e->flags : 0, data && ME_I(data, NX_ND_SCORING) == -1 ? " ignored" : "",
-         b ? b[0] : -1, b ? b[1] : -1, b ? b[2] : -1, info ? *(const float *)((const char *)info + 0x24) : 0,
+         data ? ME_F(data, BDI_TIME) : -1, e ? e->flags : 0, data && ME_I(data, NX_ND_SCORING) == -1 ? " ignored" : "",
+         b ? b[NCI_SPEED_OK] : -1, b ? b[NCI_DIRECTION_OK] : -1, b ? b[NCI_SABER_TYPE_OK] : -1, info ? *(const float *)((const char *)info + NCI_CUT_DIR_DEVIATION) : 0,
          p ? p[0] : 0, p ? p[1] : 0, p ? p[2] : 0);
 }
 static void hk_NxNoteCut(void *self, void *nc, void *info, void *mi) {
@@ -2661,7 +2651,7 @@ static void hk_NxNoteStartJump(void *self, void *mi) {
     o_NxNoteStartJump(self, mi);
     const struct nx_entry *e = nx_of_controller(self);
     if (!e || !(e->flags & NX_F_UNINT) || !is_class(self, "GameNoteController", &g_k_gnc)) return;
-    static const int lists[2] = { NX_GNC_BIG_CUT, NX_GNC_SMALL_CUT };
+    const int lists[2] = { NX_GNC_BIG_CUT, NX_GNC_SMALL_CUT };
     for (int l = 0; l < 2; l++) {
         void *arr = *(void **)((char *)self + lists[l]);
         int n = arr ? ME_I(arr, NX_ARR_LEN) : 0;
@@ -2683,9 +2673,7 @@ static void hk_NxNoteStartJump(void *self, void *mi) {
 // ASSUMED: the spawn controller reads spawnAheadTime after Init returned (raised here when an object needs more);
 //   plain pointer stores into game objects are safe for the collector (the plugin does that elsewhere).
 // NOT DONE: sliders, the mirrored copies, ObstacleScaleUp; speed events do not reach the second provider.
-enum { MV_SIZE = 0xB8, MV_CLONES = 256,
-       NC_MOVEMENT = 0x20, NM_WAITING = 0x20, NM_FLOOR = 0x28, NM_JUMP = 0x30, NM_PROVIDER = 0x40,
-       NW_PROVIDER = 0x30, NF_PROVIDER = 0x38, NJ_PROVIDER = 0x50, OC_PROVIDER = 0x20 };
+enum { MV_SIZE = 0xB8, MV_CLONES = 256 };
 typedef struct { float x, y, z; } mv_vec3;
 static struct {
     void *real;  // the provider of the running level
@@ -2713,28 +2701,28 @@ static void *mv_clone(const struct nx_entry *e) {
     if (!o) return NULL;
     // _playerTransforms (0x18): the three position getters add its head offset. The real provider keeps that object
     // alive. The references at 0x20 and 0x28 stay null: no getter uses them.
-    *(void **)(o + 0x18) = *(void **)(real + 0x18);
-    memcpy(o + 0x30, real + 0x30, MV_SIZE - 0x30);
+    *(void **)(o + MV_PLAYER) = *(void **)(real + MV_PLAYER);
+    memcpy(o + MV_TARGET_NJS, real + MV_TARGET_NJS, MV_SIZE - MV_TARGET_NJS);
     float n, hb, half = mv_half_duration(hn, e->njs, ho, e->off, &n, &hb), dist = n * half * 2;
-    o[0x10] = 0;
-    ME_F(o, 0x30) = ME_F(o, 0x34) = ME_F(o, 0x38) = ME_F(o, 0x80) = n;
-    ME_F(o, 0x3C) = dist; ME_F(o, 0x40) = dist * 0.5f; ME_F(o, 0x44) = half * 2; ME_F(o, 0x48) = half;
-    ME_F(o, 0x4C) = ME_F(real, 0x84) - 0.5f - half;
-    const float *c = (const float *)(real + 0x88), *f = (const float *)(real + 0x94);
+    o[MV_UPDATED] = 0;
+    ME_F(o, MV_TARGET_NJS) = ME_F(o, MV_NJS) = ME_F(o, MV_PREV_NJS) = ME_F(o, MV_INIT_NJS) = n;
+    ME_F(o, MV_JUMP_DIST) = dist; ME_F(o, MV_HALF_DIST) = dist * 0.5f; ME_F(o, MV_JUMP_DUR) = half * 2; ME_F(o, MV_HALF_DUR) = half;
+    ME_F(o, MV_WAITING) = ME_F(real, MV_SPAWN_AHEAD) - 0.5f - half;
+    const float *c = (const float *)(real + MV_CENTER), *f = (const float *)(real + MV_FORWARD);
     for (int k = 0; k < 3; k++) {
-        ME_F(o, 0x50 + 4 * k) = c[k] + f[k] * (dist * 0.5f + 100.0f);
-        ME_F(o, 0x5C + 4 * k) = c[k] + f[k] * dist * 0.5f;
-        ME_F(o, 0x68 + 4 * k) = c[k] - f[k] * dist * 0.5f;
+        ME_F(o, MV_MOVE_START + 4 * k) = c[k] + f[k] * (dist * 0.5f + 100.0f);
+        ME_F(o, MV_MOVE_END + 4 * k) = c[k] + f[k] * dist * 0.5f;
+        ME_F(o, MV_JUMP_END + 4 * k) = c[k] - f[k] * dist * 0.5f;
     }
-    ME_I(o, 0x74) = 2; ME_F(o, 0x78) = hb;
-    memset(o + 0xA0, 0, 0x14);
+    ME_I(o, MV_VALUE_TYPE) = 2; ME_F(o, MV_HALF_BEATS) = hb;
+    memset(o + MV_INTERPOLATION, 0, 0x14);
     int i = g_mv.nclone++;
     g_mv.clone[i].njs = e->njs; g_mv.clone[i].off = e->off; g_mv.clone[i].has_njs = hn; g_mv.clone[i].has_off = ho;
     g_mv.clone[i].obj = o; g_mv.clone[i].handle = p_gchandle_new((Il2CppObject *)o, false);
     if (g_mv.logged++ < 8) slog("Noodle movement: provider %d for speed %s%.2f offset %s%.2f -> speed %.2f, half jump %.3f s (%.2f beats), "
                                 "jump distance %.2f; level: speed %.2f, half jump %.3f s, spawn ahead %.3f s", i, hn ? "" : "(level) ",
-                                hn ? e->njs : 0, ho ? "" : "(level) ", ho ? e->off : 0, n, half, hb, dist, ME_F(real, 0x34), ME_F(real, 0x48),
-                                ME_F(real, 0x84));
+                                hn ? e->njs : 0, ho ? "" : "(level) ", ho ? e->off : 0, n, half, hb, dist, ME_F(real, MV_NJS), ME_F(real, MV_HALF_DUR),
+                                ME_F(real, MV_SPAWN_AHEAD));
     return o;
 }
 static bool mv_is_provider(void *p) {
@@ -2927,19 +2915,20 @@ static void *fog_params(void *comp) {  // the level's own copy of the component'
     for (int i = 0; i < g_nfog; i++) if (g_fog[i].comp == comp) return g_fog[i].copy;
     static const MethodInfo *m_clone;
     if (!m_clone) { Il2CppClass *ko = find_class_any("UnityEngine.Object"); m_clone = ko ? p_class_get_method_from_name(ko, "Internal_CloneSingle", 1) : NULL; }
-    void *params = *(void **)((char *)comp + 0x28), *bloom = *(void **)((char *)comp + 0x20);  // BloomFogEnvironment._fogParams, ._bloomFog
+    void *params = *(void **)((char *)comp + EN_FOG_PARAMS), *bloom = *(void **)((char *)comp + EN_FOG_BLOOM);  // BloomFogEnvironment._fogParams, ._bloomFog
     void *a[1] = { params };
     void *copy = params && m_clone && g_nfog < EN_FOGS ? invoke("Object.Internal_CloneSingle", m_clone, NULL, a) : NULL;
     if (!copy) return NULL;
-    *(void **)((char *)comp + 0x28) = copy;
-    if (bloom && *(void **)((char *)bloom + 0x28) == params) *(void **)((char *)bloom + 0x28) = copy;  // BloomFogSO._defaultFogParams
+    *(void **)((char *)comp + EN_FOG_PARAMS) = copy;
+    if (bloom && *(void **)((char *)bloom + EN_BLOOM_DEFAULT) == params) *(void **)((char *)bloom + EN_BLOOM_DEFAULT) = copy;  // BloomFogSO._defaultFogParams
     g_fog[g_nfog].comp = comp; g_fog[g_nfog++].copy = copy;
     return copy;
 }
 static void fog_set(void *comp, unsigned mask, const float *v) {  // mask: bit 0 attenuation, 1 offset, 2 start y, 3 height
-    void *params = fog_params(comp), *bloom = *(void **)((char *)comp + 0x20);
+    void *params = fog_params(comp), *bloom = *(void **)((char *)comp + EN_FOG_BLOOM);
     if (!params) return;
-    for (int i = 0; i < 4; i++) if (mask & (1u << i)) ME_F(params, 0x18 + 4 * i) = v[i];
+    const int32_t at[4] = { EN_FP_ATTENUATION, EN_FP_OFFSET, EN_FP_START_Y, EN_FP_HEIGHT };
+    for (int i = 0; i < 4; i++) if (mask & (1u << i)) ME_F(params, at[i]) = v[i];
     static const MethodInfo *m_upd;
     if (bloom && !m_upd) m_upd = p_class_get_method_from_name(p_object_get_class(bloom), "UpdateShaderParams", 0);
     if (bloom && m_upd) invoke("BloomFogSO.UpdateShaderParams", m_upd, bloom, NULL);
@@ -2947,8 +2936,8 @@ static void fog_set(void *comp, unsigned mask, const float *v) {  // mask: bit 0
 static void tube_set(void *tube, unsigned mask, const float *v) {  // mask: bit 0 colour alpha multiplier, 1 fog intensity
     static const MethodInfo *m_dirty, *m_fog;
     if (!m_dirty) { Il2CppClass *k = p_object_get_class(tube); m_dirty = p_class_get_method_from_name(k, "MarkDirty", 0); m_fog = p_class_get_method_from_name(k, "set_bloomFogIntensityMultiplier", 1); }
-    if (mask & 1) { ME_F(tube, 0x60) = v[0]; if (m_dirty) invoke("TubeBloomPrePassLight.MarkDirty", m_dirty, tube, NULL); }
-    if (mask & 2) { float f = v[1]; void *a[1] = { &f }; if (m_fog) invoke("set_bloomFogIntensityMultiplier", m_fog, tube, a); else ME_F(tube, 0x64) = f; }
+    if (mask & 1) { ME_F(tube, EN_TUBE_ALPHA) = v[0]; if (m_dirty) invoke("TubeBloomPrePassLight.MarkDirty", m_dirty, tube, NULL); }
+    if (mask & 2) { float f = v[1]; void *a[1] = { &f }; if (m_fog) invoke("set_bloomFogIntensityMultiplier", m_fog, tube, a); else ME_F(tube, EN_TUBE_FOG) = f; }
 }
 static void en_components(const struct en_entry *e, void *t) {
     static void *t_fog, *t_tube, *t_light;
@@ -2970,15 +2959,15 @@ static void en_components(const struct en_entry *e, void *t) {
             void *c = ((void **)((char *)arr + 0x20))[i];
             if (!c) continue;
             if (e->cm & CM_LTYPE) {  // LightWithIdMonoBehaviour: _ID 0x20, _lightManager 0x28, _isRegistered 0x30
-                void *mgr = *(void **)((char *)c + 0x28); void *a[1] = { c };
-                bool reg = *(uint8_t *)((char *)c + 0x30) && mgr;
+                void *mgr = *(void **)((char *)c + CH_LMB_MANAGER); void *a[1] = { c };
+                bool reg = *(uint8_t *)((char *)c + CH_LMB_REGISTERED) && mgr;
                 const MethodInfo *m_un = reg ? p_class_get_method_from_name(p_object_get_class(mgr), "UnregisterLight", 1) : NULL;
                 const MethodInfo *m_re = reg ? p_class_get_method_from_name(p_object_get_class(mgr), "RegisterLight", 1) : NULL;
                 if (m_un && m_re) invoke("LightWithIdManager.UnregisterLight", m_un, mgr, a);
-                ME_I(c, 0x20) = e->cltype + 1;
+                ME_I(c, CH_LMB_ID) = e->cltype + 1;
                 if (m_un && m_re) invoke("LightWithIdManager.RegisterLight", m_re, mgr, a);
             }
-            if ((e->cm & CM_LID) && g_nlid_over < LID_OVER) g_lid_over[g_nlid_over++] = (struct lid_over){ ME_I(c, 0x20), e->clid, c };
+            if ((e->cm & CM_LID) && g_nlid_over < LID_OVER) g_lid_over[g_nlid_over++] = (struct lid_over){ ME_I(c, CH_LMB_ID), e->clid, c };
         }
     }
     if (e->cm & (CM_LID | CM_LTYPE)) {
@@ -2986,7 +2975,7 @@ static void en_components(const struct en_entry *e, void *t) {
         void *arr = en_comps(t, "LightWithIds", &t_many);
         for (int i = 0; arr && i < ME_I(arr, 0x18); i++) {
             void *c = ((void **)((char *)arr + 0x20))[i];
-            void *set = c ? *(void **)((char *)c + 0x28) : NULL, *mgr = c ? *(void **)((char *)c + 0x20) : NULL;  // _lightWithIds, _lightManager
+            void *set = c ? *(void **)((char *)c + CH_LWS_LIGHTS) : NULL, *mgr = c ? *(void **)((char *)c + CH_LWS_MANAGER) : NULL;  // _lightWithIds, _lightManager
             if (!set) continue;
             const char *kn = cls_name(set); void **items; int count;
             if (strstr(kn, "[]")) { items = (void **)((char *)set + 0x20); count = ME_I(set, 0x18); }
@@ -2997,14 +2986,14 @@ static void en_components(const struct en_entry *e, void *t) {
                 if (!one) continue;
                 if (e->cm & CM_LTYPE) {
                     void *a[1] = { one };
-                    bool reg = *(uint8_t *)((char *)one + 0x24) && mgr;
+                    bool reg = *(uint8_t *)((char *)one + CH_LWI_REGISTERED) && mgr;
                     const MethodInfo *m_un = reg ? p_class_get_method_from_name(p_object_get_class(mgr), "UnregisterLight", 1) : NULL;
                     const MethodInfo *m_re = reg ? p_class_get_method_from_name(p_object_get_class(mgr), "RegisterLight", 1) : NULL;
                     if (m_un && m_re) invoke("LightWithIdManager.UnregisterLight", m_un, mgr, a);
-                    ME_I(one, 0x10) = e->cltype + 1;
+                    ME_I(one, CH_LWI_ID) = e->cltype + 1;
                     if (m_un && m_re) invoke("LightWithIdManager.RegisterLight", m_re, mgr, a);
                 }
-                if ((e->cm & CM_LID) && g_nlid_over < LID_OVER) g_lid_over[g_nlid_over++] = (struct lid_over){ ME_I(one, 0x10), e->clid, one };
+                if ((e->cm & CM_LID) && g_nlid_over < LID_OVER) g_lid_over[g_nlid_over++] = (struct lid_over){ ME_I(one, CH_LWI_ID), e->clid, one };
                 nl++;
             }
         }
@@ -3169,7 +3158,7 @@ static void en_shape_light(void *go, void *t, void *rend) {
     if (!g_geo_tube) { void *arr = en_comps(g_ens.root, "TubeBloomPrePassLight", &t_any_tube); if (arr && ME_I(arr, 0x18) > 0) g_geo_tube = ((void **)((char *)arr + 0x20))[0]; }
     if (!g_geo_mgr) {
         void *arr = en_comps(g_ens.root, "LightWithIdMonoBehaviour", &t_any_light);
-        for (int i = 0; arr && i < ME_I(arr, 0x18) && !g_geo_mgr; i++) { void *c = ((void **)((char *)arr + 0x20))[i]; if (c) g_geo_mgr = *(void **)((char *)c + 0x28); }
+        for (int i = 0; arr && i < ME_I(arr, 0x18) && !g_geo_mgr; i++) { void *c = ((void **)((char *)arr + 0x20))[i]; if (c) g_geo_mgr = *(void **)((char *)c + CH_LMB_MANAGER); }
     }
     bool ok = m_add && m_active && t_tube && t_box && t_lw && g_geo_tube && g_geo_mgr && rend && g_ngeo_box < GEO_BOXES && an_transform_api(t);
     if (ok) {
@@ -3178,13 +3167,13 @@ static void en_shape_light(void *go, void *t, void *rend) {
         void *tube = invoke("GameObject.AddComponent", m_add, go, at), *box = invoke("GameObject.AddComponent", m_add, go, ab);
         void *lw = tube && box ? invoke("GameObject.AddComponent", m_add, go, al) : NULL;
         if (tube && box && lw) {
-            *(void **)((char *)box + 0x60) = rend;                                         // ParametricBoxController._meshRenderer
-            *(void **)((char *)tube + 0x38) = *(void **)((char *)g_geo_tube + 0x38);       // _mainEffectPostProcessEnabled
-            *(void **)((char *)tube + 0x20) = *(void **)((char *)g_geo_tube + 0x20);       // BloomPrePassLight._lightType
-            *(void **)((char *)tube + 0x28) = *(void **)((char *)g_geo_tube + 0x28);       // ._registeredWithLightType
-            *(void **)((char *)tube + 0xD8) = box;                                         // _parametricBoxController
-            *(void **)((char *)lw + 0x38) = tube;                                          // TubeBloomPrePassLightWithId._tubeBloomPrePassLight
-            *(void **)((char *)lw + 0x28) = g_geo_mgr;                                     // LightWithIdMonoBehaviour._lightManager
+            *(void **)((char *)box + EN_BOX_RENDERER) = rend;                              // ParametricBoxController._meshRenderer
+            *(void **)((char *)tube + EN_TUBE_POSTPROCESS) = *(void **)((char *)g_geo_tube + EN_TUBE_POSTPROCESS);  // _mainEffectPostProcessEnabled
+            *(void **)((char *)tube + EN_BPL_TYPE) = *(void **)((char *)g_geo_tube + EN_BPL_TYPE);  // BloomPrePassLight._lightType
+            *(void **)((char *)tube + EN_BPL_REG_TYPE) = *(void **)((char *)g_geo_tube + EN_BPL_REG_TYPE);  // ._registeredWithLightType
+            *(void **)((char *)tube + EN_TUBE_BOX) = box;                                  // _parametricBoxController
+            *(void **)((char *)lw + EN_TLW_TUBE) = tube;                                   // TubeBloomPrePassLightWithId._tubeBloomPrePassLight
+            *(void **)((char *)lw + CH_LMB_MANAGER) = g_geo_mgr;                           // LightWithIdMonoBehaviour._lightManager
             g_geo_box[g_ngeo_box++] = box;
         } else ok = false;
         invoke("GameObject.SetActive", m_active, go, a1);
@@ -3447,7 +3436,7 @@ static void pf_thin(void *self, const struct nx_entry *e) {
         // a line: thin on two sides. A sheet (thin on one side only) shows its fill on its two large faces.
         float least = 1e9f, second = 1e9f;
         for (int k = 0; k < 3; k++) {
-            float d = fabsf(ME_F(self, 0x90 + 4 * k)) * m[k];
+            float d = fabsf(ME_F(self, k == 0 ? OC_WIDTH : k == 1 ? OC_HEIGHT : OC_LENGTH)) * m[k];
             if (d < least) { second = least; least = d; } else if (d < second) second = d;
         }
         thin = second < 0.04f;
@@ -3482,7 +3471,7 @@ static void pf_thin(void *self, const struct nx_entry *e) {
     }
     g_wr[h].off = (uint8_t)thin;
     if (thin && g_wr_thin++ == 0) slog("wall performance: thin walls are drawn without fill and depth pass (first one: sides %.3f %.3f %.3f m, largest scale %.1f %.1f %.1f)",
-                                       ME_F(self, 0x90), ME_F(self, 0x94), ME_F(self, 0x98), m[0], m[1], m[2]);
+                                       ME_F(self, OC_WIDTH), ME_F(self, OC_HEIGHT), ME_F(self, OC_LENGTH), m[0], m[1], m[2]);
 }
 static void hk_MvInit(void *self, float start_half, float max_half, float njs, float min_rel, float bpm, int type, float value,
                       mv_vec3 centre, mv_vec3 forward, void *mi) {
@@ -3514,13 +3503,13 @@ static void hk_MvInit(void *self, float start_half, float max_half, float njs, f
         if (half + 0.5f > need) need = half + 0.5f;
         own++;
     }
-    float ahead = ME_F(self, 0x84);
+    float ahead = ME_F(self, MV_SPAWN_AHEAD);
     g_mv.own = own;
     if (need > MV_AHEAD_MAX) need = MV_AHEAD_MAX;
     if (own) slog("Noodle movement: level speed %.2f, bpm %.1f, type %d value %.2f, spawn ahead %.3f s; %u objects with own speed or "
                   "offset need up to %.3f s%s", njs, bpm, type, value, ahead, own, need, need > ahead ? " -> spawn ahead raised" : "");
     g_an_wait_notes = need > ahead; memset(g_an_nhid, 0, sizeof(g_an_nhid)); g_an_waited = 0;
-    if (need > ahead) { ME_F(self, 0x84) = need; ME_F(self, 0x4C) = need - 0.5f - ME_F(self, 0x48); }
+    if (need > ahead) { ME_F(self, MV_SPAWN_AHEAD) = need; ME_F(self, MV_WAITING) = need - 0.5f - ME_F(self, MV_HALF_DUR); }
 }
 
 // NoteController.Init(NoteData, in NoteSpawnData, float endRotation, float uniformScale, bool rotateTowardsPlayer,
@@ -3541,8 +3530,6 @@ static void nx_quat_mul(const float *a, const float *b, float *o);
 // VERIFIED on the console. Offsets from the dump: NoteJump _rotatedObject 0x20, start/middle/
 //   end rotation 0xA4/0xB4/0xC4, world rotation 0x11C, inverse 0x12C; NoteFloorMovement world 0x68, inverse 0x78.
 // ASSUMED: nothing else keeps a copy of the lane rotation for the flight of the note.
-enum { NJ_ROTATED = 0x20, NJ_ROT_START = 0xA4, NJ_ROT_MIDDLE = 0xB4, NJ_ROT_END = 0xC4, NJ_WORLD = 0x11C, NJ_WORLD_INV = 0x12C,
-       NF_WORLD = 0x68, NF_WORLD_INV = 0x78 };
 static void nx_note_rotation(void *ctl, const struct nx_entry *e) {
     void *nm = *(void **)((char *)ctl + NC_MOVEMENT);
     char *floor = nm ? *(char **)((char *)nm + NM_FLOOR) : NULL, *jump = nm ? *(char **)((char *)nm + NM_JUMP) : NULL;
@@ -3738,7 +3725,7 @@ static const struct ds_note *ds_find(void *ctl) {
         if (!t_dac) { Il2CppClass *k = find_class_any("DisappearingArrowController"); if (k) t_dac = p_type_get_object(p_class_get_type(k)); }
         if (t_dac) { void *ad[2] = { t_dac, &yes }; n->dac = invoke("GetComponentInChildren", m_gcic, ctl, ad); }
         void *fx = invoke("GetComponentInChildren", m_gcic, ctl, a2);
-        void *arr = fx ? *(void **)((char *)fx + 0x20) : NULL;  // CutoutAnimateEffect._cuttoutEffects
+        void *arr = fx ? *(void **)((char *)fx + DS_CUTOUTS) : NULL;  // CutoutAnimateEffect._cuttoutEffects
         int cnt = arr ? (int)*(uintptr_t *)((char *)arr + 0x18) : 0;
         for (int i = 0; i < cnt && i < 8; i++) {
             void *one = ((void **)((char *)arr + 0x20))[i]; char nm[48];
@@ -3753,14 +3740,13 @@ static const struct ds_note *ds_find(void *ctl) {
     }
     return NULL;
 }
-enum { NJ_NOTE_TIME = 0x9C, NJ_HALF = 0xF0, NJ_JUMP = 0xF4, NJ_END_POS = 0x108 };
 // Half jump and jump duration of a note. The jump's own copies (0xF0, 0xF4) are written when the jump starts: before
 // that they are those of the note that used this pooled object last (MEASURED: wrong scale before the jump after a
 // note with its own offset). The note's movement provider has them from the start.
 // VERIFIED (mv_clone): provider jump duration 0x44, half jump 0x48; NoteJump._variableMovementDataProvider 0x50.
 static float nj_half(const char *jump, float *span) {
-    const char *pv = *(char *const *)(jump + 0x50);
-    float h = pv ? ME_F(pv, 0x48) : ME_F(jump, NJ_HALF), s = pv ? ME_F(pv, 0x44) : ME_F(jump, NJ_JUMP);
+    const char *pv = *(char *const *)(jump + NJ_PROVIDER);
+    float h = pv ? ME_F(pv, MV_HALF_DUR) : ME_F(jump, NJ_HALF), s = pv ? ME_F(pv, MV_JUMP_DUR) : ME_F(jump, NJ_JUMP);
     if (s <= 0) { h = ME_F(jump, NJ_HALF); s = ME_F(jump, NJ_JUMP); }
     if (span) *span = s;
     return h;
@@ -3814,7 +3800,7 @@ static unsigned g_nl_logged;
 static bool g_nl_done;  // nx_note_look ran for the note of this call
 static void nx_note_look(void *self, char *jump, void *tr, const float *base, const float *parent, bool no_look) {
     g_nl_done = true;
-    void *rotated = *(void **)(jump + NJ_ROTATED), *pt = *(void **)(jump + 0x38);
+    void *rotated = *(void **)(jump + NJ_ROTATED), *pt = *(void **)(jump + NJ_PLAYER);
     float span, half = nj_half(jump, &span);
     if (!rotated || !pt || span <= 0 || !g_tr.ready) return;
     float num = (g_song_time - (ME_F(jump, NJ_NOTE_TIME) - half)) / span;
@@ -3837,14 +3823,14 @@ static void nx_note_look(void *self, char *jump, void *tr, const float *base, co
     nx_quat_mul(base, (const float *)(jump + NJ_ROT_END), qe);
     if (num < 0.125f) q_slerp(qs, qm, sinf(num * 3.14159265f * 4), a); else q_slerp(qm, qe, sinf((num - 0.125f) * 3.14159265f * 2), a);
     memcpy(res, a, 16);
-    if (*(uint8_t *)(jump + 0x13C)) {
+    if (*(uint8_t *)(jump + NJ_LOOK)) {
         float wr[4]; memcpy(wr, jump + NJ_WORLD_INV, 16);
         if (parent) { float pi[4]; q_conj(parent, pi); nx_quat_mul(wr, pi, wr); }
-        float head[3]; memcpy(head, (char *)pt + 0x80, 12);
+        float head[3]; memcpy(head, (char *)pt + NX_PT_HEAD_POS, 12);
         // with the player on a track the value is relative to the track (hk_NxPlayerXf): back to the world, as the
         // mod's TransformPoint of the track's object does
-        if (g_tk.moved && g_tk.origin && *(void **)((char *)pt + 0x28) == g_tk.origin) { an_rotate(g_tk.mr, head, head); for (int k = 0; k < 3; k++) head[k] += g_tk.mp[k]; }
-        void *op = *(void **)((char *)pt + 0xE0);
+        if (g_tk.moved && g_tk.origin && *(void **)((char *)pt + NX_PT_ORIGIN) == g_tk.origin) { an_rotate(g_tk.mr, head, head); for (int k = 0; k < 3; k++) head[k] += g_tk.mp[k]; }
+        void *op = *(void **)((char *)pt + NX_PT_ORIGIN_PARENT);
         if (op) { an_v3 p = get_wpos(op, m_wpos); an_q r = get_wrot(op, m_wrot); float rq[4] = { r.x, r.y, r.z, r.w }; an_rotate(rq, head, head); head[0] += p.x; head[1] += p.y; head[2] += p.z; }
         float inv[4], up[3] = { 0, 1, 0 }, upv[3], t1[3], t2[3];
         q_conj(wr, inv); an_rotate(inv, up, upv);
@@ -3963,14 +3949,14 @@ static void an_note_update(void *self) {
             // VERIFIED (dump): NoteJump._startOffset 0xD4, _endOffset 0xE0, _gravityBase 0xEC.
             // The rise is the jump's gravity base: gravity = 2 * base / half jump squared (the jump's own _gravity,
             // 0xF8, is written when the jump starts and is stale before it). MEASURED: same height as the PC.
-            float rise = ME_F(jump, 0xEC);
-            float d[3] = { ME_F(jump, 0xE0) + v[0] * 0.6f, ME_F(jump, 0xD4 + 4) + rise + v[1] * 0.6f, v[2] * 0.6f };
-            const char *pv = *(char *const *)(jump + 0x50);
+            float rise = ME_F(jump, NJ_GRAVITY_BASE);
+            float d[3] = { ME_F(jump, NJ_END_OFFSET) + v[0] * 0.6f, ME_F(jump, NJ_START_OFFSET + 4) + rise + v[1] * 0.6f, v[2] * 0.6f };
+            const char *pv = *(char *const *)(jump + NJ_PROVIDER);
             if (pv && g_song_time < ME_F(jump, NJ_NOTE_TIME) - half) {
                 // before the jump (NoteFloorMovementNoodlifier): the game's position, moved by the distance between
                 // the definite position at time 0 and the end of this movement (provider's move end position 0x5C
                 // plus the jump's start offset)
-                for (int k = 0; k < 3; k++) p[k] += d[k] - (ME_F(pv, 0x5C + 4 * k) + ME_F(jump, 0xD4 + 4 * k));
+                for (int k = 0; k < 3; k++) p[k] += d[k] - (ME_F(pv, MV_MOVE_END + 4 * k) + ME_F(jump, NJ_START_OFFSET + 4 * k));
             } else memcpy(p, d, 12);
         }
         if (has_pos) { p[0] += off[0] * 0.6f; p[1] += off[1] * 0.6f; p[2] += off[2] * 0.6f; }
@@ -3978,11 +3964,11 @@ static void an_note_update(void *self) {
         if (par) { for (int k = 0; k < 3; k++) out[k] *= ps[k]; an_rotate(pr, out, out); for (int k = 0; k < 3; k++) out[k] += pp[k]; }
         g_tr.set_pos(tr, (an_v3){ out[0], out[1], out[2] }, g_tr.m_set_pos);
         // The mod changes what NoteJump returns, so the game's own copy of the position is the animated one.
-        memcpy((char *)nm + 0x80, out, 12);  // NoteMovement._position; the game copies it to _prevPosition next frame
+        memcpy((char *)nm + NM_POSITION, out, 12);  // NoteMovement._position; the game copies it to _prevPosition next frame
         if (g_an_note_logged < 6 && t > 0.3f) {
             g_an_note_logged++;
             slog("Noodle animation note: time %.2f s at %.3f of its path, game position %.2f %.2f %.2f -> %.2f %.2f %.2f%s",
-                 ME_F(data, 0x10), t, in[0], in[1], in[2], out[0], out[1], out[2], has_def ? " (definite)" : "");
+                 ME_F(data, BDI_TIME), t, in[0], in[1], in[2], out[0], out[1], out[2], has_def ? " (definite)" : "");
         }
     }
     // Rotation as in the mod: `_rotation` turns the lane of the note (the game uses it for the flight from the next
@@ -4013,7 +3999,7 @@ static void an_note_update(void *self) {
         static unsigned lines; static float last;
         if (g_song_time < last) { lines = 0; last = g_song_time; }
         if (lines < 14 && g_song_time - last > 1.3f) { lines++; last = g_song_time; an_v3 at = g_tr.get_pos(tr, g_tr.m_get_pos); slog("Noodle rotation: note position %.2f %.2f %.2f", at.x, at.y, at.z); slog("Noodle animation note rotation: note at %.2f s, path %.2f, lane %.2f %.2f %.2f %.2f, note %.2f %.2f %.2f %.2f",
-                                                                    ME_F(data, 0x10), t, world[0], world[1], world[2], world[3], full[0], full[1], full[2], full[3]); }
+                                                                    ME_F(data, BDI_TIME), t, world[0], world[1], world[2], world[3], full[0], full[1], full[2], full[3]); }
     } else { float base[4]; memcpy(base, jump + NJ_WORLD, 16); nx_note_look(self, jump, tr, base, NULL, e->flags & NX_F_LOOK); }
     bool has_scale = an_get(e, AN_SCALE, t, false, s);
     if (par) { has_scale = true; for (int k = 0; k < 3; k++) s[k] *= ps[k]; }
@@ -4028,11 +4014,11 @@ static void an_note_update(void *self) {
     bool has_d = an_get(e, AN_DISSOLVE, t, false, d), has_da = an_get(e, AN_DISSOLVE_ARROW, t, false, da);
     if (has_d || has_da) {
         const struct ds_note *n = ds_find(self);
-        void (*set)(void *, float, const MethodInfo *) = AT(0x1C62C00);  // CutoutEffect.SetCutout(float)
+        void (*set)(void *, float, const MethodInfo *) = AT(T[T_X_CUTOUT].rva);  // CutoutEffect.SetCutout(float)
         if (n && has_d && n->nbody) {
             float want = 1 - (d[0] < 0 ? 0 : d[0] > 1 ? 1 : d[0]);
-            for (int k = 0; k < n->nbody; k++) if (fabsf(ME_F(n->body[k], 0x48) - want) > 0.002f) set(n->body[k], want, NULL);
-            if (g_ds_logged < 6 && want > 0.05f && want < 0.95f) { g_ds_logged++; slog("Noodle dissolve: note at %.2f s, path %.2f, body cutout %.2f on %d effects", ME_F(data, 0x10), t, want, n->nbody); }
+            for (int k = 0; k < n->nbody; k++) if (fabsf(ME_F(n->body[k], DS_CUTOUT) - want) > 0.002f) set(n->body[k], want, NULL);
+            if (g_ds_logged < 6 && want > 0.05f && want < 0.95f) { g_ds_logged++; slog("Noodle dissolve: note at %.2f s, path %.2f, body cutout %.2f on %d effects", ME_F(data, BDI_TIME), t, want, n->nbody); }
         } else if (has_d && (e->flags & (NX_F_FAKE | NX_F_UNINT)) && d[0] <= 0) { has_scale = true; s[0] = s[1] = s[2] = 0; }
         static const MethodInfo *m_sat;
         if (n && has_da && n->dac && !m_sat) m_sat = p_class_get_method_from_name(p_object_get_class(n->dac), "SetArrowTransparency", 1);
@@ -4041,10 +4027,10 @@ static void an_note_update(void *self) {
             float a = da[0] < 0 ? 0 : da[0] > 1 ? 1 : da[0];
             ((void (*)(void *, float, const MethodInfo *))sat)(n->dac, a, m_sat);
             static unsigned lines;
-            if (lines < 3 && a < 0.5f) { lines++; slog("Noodle dissolveArrow: note at %.2f s, arrow and glow at %.2f through the game's own function", ME_F(data, 0x10), a); }
+            if (lines < 3 && a < 0.5f) { lines++; slog("Noodle dissolveArrow: note at %.2f s, arrow and glow at %.2f through the game's own function", ME_F(data, BDI_TIME), a); }
         } else if (n && has_da && n->arrow) {
             float want = 1 - (da[0] < 0 ? 0 : da[0] > 1 ? 1 : da[0]);
-            if (fabsf(ME_F(n->arrow, 0x48) - want) > 0.002f) set(n->arrow, want, NULL);
+            if (fabsf(ME_F(n->arrow, DS_CUTOUT) - want) > 0.002f) set(n->arrow, want, NULL);
         }
     }
     if (has_scale) g_tr.set_scale(tr, (an_v3){ s[0], s[1], s[2] }, g_tr.m_set_scale);
@@ -4054,17 +4040,17 @@ static void an_note_update(void *self) {
     float c[4];
     if (an_get(e, AN_COLOR, t, false, c)) {
         const struct ds_note *n = ds_find(self);
-        void *vis = n ? n->vis : NULL, *cm = vis ? *(void **)((char *)vis + 0x48) : NULL, *scheme = cm ? *(void **)((char *)cm + 0x10) : NULL;
-        const float *cur = vis ? (const float *)((char *)vis + 0x58) : NULL;
+        void *vis = n ? n->vis : NULL, *cm = vis ? *(void **)((char *)vis + CH_VIS_MANAGER) : NULL, *scheme = cm ? *(void **)((char *)cm + CH_CM_SCHEME) : NULL;
+        const float *cur = vis ? (const float *)((char *)vis + CH_VIS_COLOR) : NULL;
         if (scheme && o_ChNoteVis && (fabsf(cur[0] - c[0]) > 0.004f || fabsf(cur[1] - c[1]) > 0.004f || fabsf(cur[2] - c[2]) > 0.004f)) {
-            float saved[8], *both = (float *)((char *)scheme + 0x34);
+            float saved[8], *both = (float *)((char *)scheme + CS_A);
             memcpy(saved, both, sizeof(saved));
             memcpy(both, c, 16); memcpy(both + 4, c, 16);
             o_ChNoteVis(vis, self, NULL);
             memcpy(both, saved, sizeof(saved));
             static unsigned lines; static float last;
             if (g_song_time < last) { lines = 0; last = g_song_time; }
-            if (lines < 6 && g_song_time - last > 0.5f) { lines++; last = g_song_time; slog("Chroma animated colour: note at %.2f s, path %.2f, wanted %.2f %.2f %.2f, the game stored %.2f %.2f %.2f", ME_F(data, 0x10), t, c[0], c[1], c[2], cur[0], cur[1], cur[2]); }
+            if (lines < 6 && g_song_time - last > 0.5f) { lines++; last = g_song_time; slog("Chroma animated colour: note at %.2f s, path %.2f, wanted %.2f %.2f %.2f, the game stored %.2f %.2f %.2f", ME_F(data, BDI_TIME), t, c[0], c[1], c[2], cur[0], cur[1], cur[2]); }
         }
     }
 }
@@ -4133,14 +4119,14 @@ static void tk_frame(void) {
     if (!g_tk.nev || !g_tk.nplayer || !g_tr.ready || !g_mv.real || !fx_mine()) return;
     tk_advance();
     if (!g_tk.player) return;
-    void *pt = *(void **)((char *)g_mv.real + 0x18), *origin = pt ? *(void **)((char *)pt + 0x28) : NULL;
+    void *pt = *(void **)((char *)g_mv.real + MV_PLAYER), *origin = pt ? *(void **)((char *)pt + NX_PT_ORIGIN) : NULL;
     if (!origin) return;
     if (origin != g_tk.origin) {
         an_v3 b = g_tr.get_pos(origin, g_tr.m_get_pos);
         g_tk.origin = origin; g_tk.obase[0] = b.x; g_tk.obase[1] = b.y; g_tk.obase[2] = b.z;
         slog("Noodle player track: origin %p, rest position %.2f %.2f %.2f", origin, b.x, b.y, b.z);
         for (int which = 0; which < 2; which++) {  // the chain of parents of the origin and of the head
-            void *t = which ? *(void **)((char *)pt + 0x20) : origin;
+            void *t = which ? *(void **)((char *)pt + NX_PT_HEAD) : origin;
             char line[400] = "", nm[64]; int len = 0;
             for (int depth = 0; t && depth < 10; depth++) {
                 obj_name(t, nm, sizeof(nm));
@@ -4157,11 +4143,11 @@ static void tk_frame(void) {
     static unsigned dbg;
     if (dbg++ % 180 == 0 && dbg < 2000) {
         an_v3 now = g_tr.get_pos(origin, g_tr.m_get_pos);
-        void *cam = *(void **)((char *)pt + 0x20);
+        void *cam = *(void **)((char *)pt + NX_PT_HEAD);
         float wp[3] = { 0, 0, 0 };
         if (cam) { void *bx = call0(cam, "get_position"); (void)bx; }
         slog("Noodle player track: t %.1f s, origin local position read back %.2f %.2f %.2f, track gives %.2f %.2f %.2f, head world %.2f %.2f %.2f",
-             g_song_time, now.x, now.y, now.z, p[0], p[1], p[2], ME_F(pt, 0x64), ME_F(pt, 0x68), ME_F(pt, 0x6C));
+             g_song_time, now.x, now.y, now.z, p[0], p[1], p[2], ME_F(pt, NX_PT_HEAD_WORLD_POS), ME_F(pt, NX_PT_HEAD_WORLD_POS + 4), ME_F(pt, NX_PT_HEAD_WORLD_POS + 8));
         (void)wp;
     }
     g_tr.set_pos(origin, (an_v3){ g_tk.obase[0] + p[0], g_tk.obase[1] + p[1], g_tk.obase[2] + p[2] }, g_tr.m_set_pos);
@@ -4177,17 +4163,17 @@ typedef void (*PtUpdate_t)(void *self, void *mi);
 static PtUpdate_t o_NxPlayerXf;
 static void hk_NxPlayerXf(void *self, void *mi) {
     o_NxPlayerXf(self, mi);
-    if (!self || !g_tk.moved || !g_tk.origin || *(void **)((char *)self + 0x28) != g_tk.origin || *((uint8_t *)self + 0x60)) return;
+    if (!self || !g_tk.moved || !g_tk.origin || *(void **)((char *)self + NX_PT_ORIGIN) != g_tk.origin || *((uint8_t *)self + NX_PT_OVERRIDE_HEAD)) return;
     float inv[4]; q_conj(g_tk.mr, inv);
-    static const int pos[3] = { 0x80, 0xA8, 0xC4 }, rot[3] = { 0x8C, 0xB4, 0xD0 };
+    const int32_t pos[3] = { NX_PT_HEAD_POS, NX_PT_LEFT_POS, NX_PT_RIGHT_POS }, rot[3] = { NX_PT_HEAD_ROT, NX_PT_LEFT_ROT, NX_PT_RIGHT_ROT };
     for (int i = 0; i < 3; i++) {
         float *p = &ME_F(self, pos[i]), *q = &ME_F(self, rot[i]), d[3] = { p[0] - g_tk.mp[0], p[1] - g_tk.mp[1], p[2] - g_tk.mp[2] }, o[3], oq[4];
         an_rotate(inv, d, o); memcpy(p, o, 12);
         nx_quat_mul(inv, q, oq); memcpy(q, oq, 16);
     }
     const float z[3] = { 0, 0, 1 }; float f[3]; an_rotate(g_tk.mr, z, f);
-    const float *hp = &ME_F(self, 0x80); float dot = hp[0] * f[0] + hp[1] * f[1] + hp[2] * f[2];
-    for (int k = 0; k < 3; k++) ME_F(self, 0x9C + 4 * k) = dot * f[k];
+    const float *hp = &ME_F(self, NX_PT_HEAD_POS); float dot = hp[0] * f[0] + hp[1] * f[1] + hp[2] * f[2];
+    for (int k = 0; k < 3; k++) ME_F(self, NX_PT_HEAD_Z_POS + 4 * k) = dot * f[k];
 }
 static const struct nx_entry *g_sl_chain;  // the chain whose links are being made right now (see hk_SlBurst)
 static unsigned g_sl_links;
@@ -4199,14 +4185,14 @@ static void hk_NxNoteInit(void *self, void *data, void *spawn, float end_rotatio
         link.flags &= ~(uint32_t)(NX_F_POSX | NX_F_POSY | NX_F_TAIL | NX_F_FLIPX | NX_F_FLIPY | NX_F_GRAV | NX_F_W | NX_F_H);
         if (link.flags) { nx_tab_put(&link); e = nx_tab_get(data); }
         if (link.flags & NX_F_FAKE) ME_I(data, NX_ND_SCORING) = -1;
-        if (g_sl_links++ < 4) slog("Noodle chain link: note at %.2f s takes the chain's data (flags 0x%x)", ME_F(data, 0x10), link.flags);
+        if (g_sl_links++ < 4) slog("Noodle chain link: note at %.2f s takes the chain's data (flags 0x%x)", ME_F(data, BDI_TIME), link.flags);
     }
     if (e && (e->flags & NX_F_LOOK)) look = 0;
     if (self) mv_apply_note(self, e);
     if (g_mv.own && data && g_mv.notes_logged++ < 40) {
         void *nm = self ? *(void **)((char *)self + NC_MOVEMENT) : NULL, *pv = nm ? *(void **)((char *)nm + NM_PROVIDER) : NULL;
-        slog("Noodle movement note: time %.2f s, spawned %.3f s before it, %s provider (half jump %.3f s, distance %.2f)", ME_F(data, 0x10),
-             ME_F(data, 0x10) - g_song_time, pv == g_mv.real ? "level" : "own", pv ? ME_F(pv, 0x48) : 0, pv ? ME_F(pv, 0x3C) : 0);
+        slog("Noodle movement note: time %.2f s, spawned %.3f s before it, %s provider (half jump %.3f s, distance %.2f)", ME_F(data, BDI_TIME),
+             ME_F(data, BDI_TIME) - g_song_time, pv == g_mv.real ? "level" : "own", pv ? ME_F(pv, MV_HALF_DUR) : 0, pv ? ME_F(pv, MV_JUMP_DIST) : 0);
     }
     o_NxNoteInit(self, data, spawn, end_rotation, scale, look, random, mi);
     if (e && self && (e->flags & (NX_F_ROT3 | NX_F_LROT))) nx_note_rotation(self, e);
@@ -4232,7 +4218,7 @@ static NxObstInit_t o_NxObstInit;
 static void hk_NxObstInit(void *self, void *data, void *spawn, void *mi) {
     const struct nx_entry *e = data ? nx_tab_get(data) : NULL;
     o_NxObstInit(self, data, spawn, mi);
-    if (e && (e->flags & (NX_F_FAKE | NX_F_UNINT))) memset((char *)self + NX_OC_BOUNDS_EXTENTS, 0, 12);
+    if (e && (e->flags & (NX_F_FAKE | NX_F_UNINT))) memset((char *)self + OC_BOUNDS + 0xC, 0, 12);
 }
 
 // MERGE POINT f. Needs the Mapping Extensions hooks (their converter, spawn and copy hooks call into this file).
@@ -4244,8 +4230,6 @@ static void hk_NxObstInit(void *self, void *data, void *spawn, void *mi) {
 //   stores the result at this+0x58; ObstacleController.Init (0x1B75D30) reads [this+0x60] -> [+0x10] -> +0x54
 //   and stores it at this+0xDC.
 // NOT VERIFIED: that mirrored notes, cut effects and debris take the same colour.
-enum { CH_VIS_CONTROLLER = 0x28, CH_VIS_MANAGER = 0x48, CH_VIS_COLOR = 0x58, CH_OC_MANAGER = 0x60, CH_OC_COLOR = 0xDC,
-       CH_CM_SCHEME = 0x10, CH_SCHEME_A = 0x34, CH_SCHEME_OBST = 0x54 };
 typedef void (*ChVis_t)(void *self, void *nc, void *mi);
 static ChVis_t o_ChNoteVis;
 static void hk_ChNoteVis(void *self, void *nc, void *mi) {
@@ -4256,7 +4240,7 @@ static void hk_ChNoteVis(void *self, void *nc, void *mi) {
     const struct nx_entry *e = scheme && g_nx_count && is_class(note, "NoteData", &g_k_note) ? nx_tab_get(note) : NULL;
     g_nx_spawned = true;
     if (!e || !(e->flags & NX_F_COLOR)) { o_ChNoteVis(self, nc, mi); return; }
-    float saved[8], *both = (float *)((char *)scheme + CH_SCHEME_A);  // saber A and saber B colours, side by side
+    float saved[8], *both = (float *)((char *)scheme + CS_A);  // saber A and saber B colours, side by side
     memcpy(saved, both, sizeof(saved));
     memcpy(both, e->col, 16); memcpy(both + 4, e->col, 16);
     o_ChNoteVis(self, nc, mi);
@@ -4273,15 +4257,15 @@ static ChObst_t o_ChObstInit;
 // ASSUMED: Init takes the wall's speed from its provider as jump distance / jump duration.
 static void ch_obst_orig(void *self, void *data, void *spawn, void *mi, const struct nx_entry *e) {
     void *pv = self && data && e && (e->flags & NX_F_LEN) && g_nx_noodle ? *(void **)((char *)self + OC_PROVIDER) : NULL;
-    float speed = pv && ME_F(pv, 0x44) > 0.001f ? ME_F(pv, 0x3C) / ME_F(pv, 0x44) : 0;
+    float speed = pv && ME_F(pv, MV_JUMP_DUR) > 0.001f ? ME_F(pv, MV_JUMP_DIST) / ME_F(pv, MV_JUMP_DUR) : 0;
     if (speed <= 0.01f) { o_ChObstInit(self, data, spawn, mi); return; }
-    float dur = ME_F(data, 0x34), want = e->sl * 0.6f / speed;
-    ME_F(data, 0x34) = want;
+    float dur = ME_F(data, OD_DURATION), want = e->sl * 0.6f / speed;
+    ME_F(data, OD_DURATION) = want;
     o_ChObstInit(self, data, spawn, mi);
-    ME_F(data, 0x34) = dur;
-    ME_F(self, 0x9C) = dur; ME_F(self, 0x118) -= want - dur; ME_F(self, 0x11C) -= want - dur;  // _obstacleDuration, avoided mark, finish
+    ME_F(data, OD_DURATION) = dur;
+    ME_F(self, OC_DURATION) = dur; ME_F(self, OC_T_AVOIDED) -= want - dur; ME_F(self, OC_T_FINISH) -= want - dur;  // _obstacleDuration, avoided mark, finish
     static unsigned lines;
-    if (lines++ < 4) slog("Noodle wall length: %.2f lanes at speed %.2f -> length %.2f m (duration %.3f s kept, finish %.3f)", e->sl, speed, ME_F(self, 0x98), dur, ME_F(self, 0x11C));
+    if (lines++ < 4) slog("Noodle wall length: %.2f lanes at speed %.2f -> length %.2f m (duration %.3f s kept, finish %.3f)", e->sl, speed, ME_F(self, OC_LENGTH), dur, ME_F(self, OC_T_FINISH));
 }
 static void ch_obst_init(void *self, void *data, void *spawn, void *mi) {
     void *cm = self ? *(void **)((char *)self + CH_OC_MANAGER) : NULL;
@@ -4292,15 +4276,15 @@ static void ch_obst_init(void *self, void *data, void *spawn, void *mi) {
     if (!e || !(e->flags & NX_F_COLOR)) {
         ch_obst_orig(self, data, spawn, mi, e);
         // A fake or uninteractable wall gets an empty collision box (see hk_NxObstInit of the draft).
-        if (e && (e->flags & (NX_F_FAKE | NX_F_UNINT))) memset((char *)self + NX_OC_BOUNDS_EXTENTS, 0, 12);
+        if (e && (e->flags & (NX_F_FAKE | NX_F_UNINT))) memset((char *)self + OC_BOUNDS + 0xC, 0, 12);
         return;
     }
-    float saved[4], *c = (float *)((char *)scheme + CH_SCHEME_OBST);
+    float saved[4], *c = (float *)((char *)scheme + CS_WALL);
     memcpy(saved, c, sizeof(saved));
     memcpy(c, e->col, 16);
     ch_obst_orig(self, data, spawn, mi, e);
     memcpy(c, saved, sizeof(saved));
-    if (e->flags & (NX_F_FAKE | NX_F_UNINT)) memset((char *)self + NX_OC_BOUNDS_EXTENTS, 0, 12);
+    if (e->flags & (NX_F_FAKE | NX_F_UNINT)) memset((char *)self + OC_BOUNDS + 0xC, 0, 12);
     const float *got = (const float *)((char *)self + CH_OC_COLOR);
     if (g_ch_walls++ < 6) slog("Chroma wall: beat %.2f wants %.2f %.2f %.2f, the game stored %.2f %.2f %.2f %.2f", e->beat,
                                e->col[0], e->col[1], e->col[2], got[0], got[1], got[2], got[3]);
@@ -4312,7 +4296,6 @@ static void ch_obst_init(void *self, void *data, void *spawn, void *mi) {
 // VERIFIED on the console. ObstacleController._worldRotation is at 0x120; ManualUpdate turns
 //   the position with it each frame.
 // ASSUMED: Init leaves transform.localRotation equal to the world rotation and nothing changes it later.
-enum { OC_WORLD_ROTATION = 0x120 };
 static void nx_quat_euler(const float *deg, float *q) {  // Unity order: z, then x, then y
     float h = 0.0087266462f, sx = sinf(deg[0] * h), cx = cosf(deg[0] * h), sy = sinf(deg[1] * h), cy = cosf(deg[1] * h),
           sz = sinf(deg[2] * h), cz = cosf(deg[2] * h);
@@ -4346,13 +4329,11 @@ static void nx_wall_rotation(void *self, const struct nx_entry *e) {
 typedef float (*ObLen_t)(void *self, void *mi);
 static ObLen_t o_NxObstLen;
 static float hk_NxObstLen(void *self, void *mi) {
-    void *data = self && g_nx_count && g_nx_noodle ? *(void **)((char *)self + 0xC0) : NULL;  // _obstacleData
+    void *data = self && g_nx_count && g_nx_noodle ? *(void **)((char *)self + OC_DATA) : NULL;  // _obstacleData
     const struct nx_entry *e = data ? nx_tab_get(data) : NULL;
     if (e && (e->flags & NX_F_LEN)) return e->sl * 0.6f;
     return o_NxObstLen(self, mi);
 }
-enum { OC_VISUALS = 0x48, OC_START_OFFSET = 0x110, OC_T_THREE_QUARTERS = 0x114, OC_T_AVOIDED = 0x118, OC_T_FINISH = 0x11C,
-       OC_DURATION = 0x9C, OC_LENGTH = 0x98 };
 static void hk_ChObstInit(void *self, void *data, void *spawn, void *mi) {
     uint64_t t0 = pf_tsc();
     ch_obst_init(self, data, spawn, mi);
@@ -4368,9 +4349,9 @@ static void hk_ChObstInit(void *self, void *data, void *spawn, void *mi) {
         g_pf_logged++;
         void *pv = *(void **)((char *)self + OC_PROVIDER);
         slog("wall times: song %.2f s, wall at %.2f s, start offset %.3f, three quarters %.3f, avoided %.3f, finish %.3f, duration %.3f, "
-             "length %.2f; provider speed %.2f half jump %.3f", g_song_time, data ? ME_F(data, 0x10) : 0, ME_F(self, OC_START_OFFSET),
+             "length %.2f; provider speed %.2f half jump %.3f", g_song_time, data ? ME_F(data, BDI_TIME) : 0, ME_F(self, OC_START_OFFSET),
              ME_F(self, OC_T_THREE_QUARTERS), ME_F(self, OC_T_AVOIDED), ME_F(self, OC_T_FINISH), ME_F(self, OC_DURATION),
-             ME_F(self, OC_LENGTH), pv ? ME_F(pv, 0x34) : 0, pv ? ME_F(pv, 0x48) : 0);
+             ME_F(self, OC_LENGTH), pv ? ME_F(pv, MV_NJS) : 0, pv ? ME_F(pv, MV_HALF_DUR) : 0);
     }
     if (self && !(g_perf & (1 | 8 | 16 | 64))) pf_thin(self, e);
     // Experiments with the wall's renderers: perf 1 none is drawn, 8 no glow, 16 no fill (the translucent core).
@@ -4418,7 +4399,6 @@ static void hk_PfMgr1(void *self, void *mi) {
 // VERIFIED: the first 15 bytes are pushes and `sub rsp`; the game ends a wall by calling finishedMovementEvent
 //   (ObstacleController + 0x68) from this same function, the handler is BeatmapObjectManager.Despawn.
 // DIFFERENT from the game: a player who turns round does not see the walls that passed.
-enum { OC_FINISHED_EVENT = 0x68, OC_DISSOLVING = 0xBC, OC_DATA = 0xC0 };
 #define PF_BEHIND_M 15.0f
 #define PF_BEHIND_S 0.5f
 // Path animation of a wall, applied after the game moved it (the mod: ObstacleUpdateNoodlifier and its GetPosForTime
@@ -4431,8 +4411,8 @@ enum { OC_FINISHED_EVENT = 0x68, OC_DISSOLVING = 0xBC, OC_DATA = 0xC0 };
 static unsigned g_an_applied, g_an_logged;
 static void an_wall(void *self, void *data, void *pv, const struct nx_entry *e) {
     if (!an_transform_api(self)) return;
-    float half = ME_F(pv, 0x48), jump = ME_F(pv, 0x44), span = jump + ME_F(self, OC_DURATION);
-    float t = span > 0 ? (g_song_time - (ME_F(data, 0x10) - half)) / span : 0;
+    float half = ME_F(pv, MV_HALF_DUR), jump = ME_F(pv, MV_JUMP_DUR), span = jump + ME_F(self, OC_DURATION);
+    float t = span > 0 ? (g_song_time - (ME_F(data, BDI_TIME) - half)) / span : 0;
     if (t < 0) t = 0; else if (t > 1) t = 1;
     void *tr = g_tr.get_tr(self, g_tr.m_get_tr);
     if (!tr) return;
@@ -4479,7 +4459,7 @@ static void an_wall(void *self, void *data, void *pv, const struct nx_entry *e) 
         if (g_an_logged < 6 && has_def) {
             g_an_logged++;
             slog("Noodle animation wall: time %.2f s at %.3f of its path, game position %.2f %.2f %.2f, definite %.2f %.2f %.2f -> %.2f %.2f %.2f",
-                 ME_F(data, 0x10), t, in[0], in[1], in[2], v[0], v[1], v[2], out[0], out[1], out[2]);
+                 ME_F(data, BDI_TIME), t, in[0], in[1], in[2], v[0], v[1], v[2], out[0], out[1], out[2]);
         }
     }
     float s[3] = { 1, 1, 1 }, d[3];
@@ -4490,13 +4470,13 @@ static void an_wall(void *self, void *data, void *pv, const struct nx_entry *e) 
     // such a wall is thinner than a pixel and vanishes, so each side is kept at 1.5 mrad of the view at least.
     // Switch off with `perf 32`.
     if (!(g_perf & 32) && (s[0] > 0 || s[1] > 0 || s[2] > 0)) {
-        float dim[3] = { ME_F(self, 0x90) * s[0], ME_F(self, 0x94) * s[1], ME_F(self, 0x98) * s[2] };
+        float dim[3] = { ME_F(self, OC_WIDTH) * s[0], ME_F(self, OC_HEIGHT) * s[1], ME_F(self, OC_LENGTH) * s[2] };
         if (dim[0] < 0.06f || dim[1] < 0.06f || dim[2] < 0.06f) {
             an_v3 at = g_tr.get_pos(tr, g_tr.m_get_pos);
             float min = sqrtf(at.x * at.x + at.y * at.y + at.z * at.z) * 0.0015f;
             if (min > 0.06f) min = 0.06f;
             for (int k = 0; k < 3; k++) {
-                float base = ME_F(self, 0x90 + 4 * k);
+                float base = ME_F(self, k == 0 ? OC_WIDTH : k == 1 ? OC_HEIGHT : OC_LENGTH);
                 if (dim[k] < min && base > 0.0001f) { s[k] = min / base; has_scale = true; }
             }
         }
@@ -4507,15 +4487,15 @@ static void an_wall(void *self, void *data, void *pv, const struct nx_entry *e) 
     // wall's pattern, a random number in Init) may be any fixed number; the wall's time is used.
     float c[4];
     if (an_get(e, AN_COLOR, t, false, c)) {
-        float *cur = (float *)((char *)self + 0xDC); void *so = *(void **)((char *)self + 0x38);
+        float *cur = (float *)((char *)self + CH_OC_COLOR); void *so = *(void **)((char *)self + OC_STRETCHABLE);
         if (so && (fabsf(cur[0] - c[0]) > 0.004f || fabsf(cur[1] - c[1]) > 0.004f || fabsf(cur[2] - c[2]) > 0.004f)) {
             typedef struct { float r, g, b, a; } col4;
-            void (*set_all)(void *, float, float, float, col4, float, const MethodInfo *) = AT(0x1B74F20);  // StretchableObstacle.SetAllProperties
+            void (*set_all)(void *, float, float, float, col4, float, const MethodInfo *) = AT(T[T_X_STRETCH_SETALL].rva);  // StretchableObstacle.SetAllProperties
             memcpy(cur, c, 12);
-            set_all(so, ME_F(self, 0x90) * 0.98f, ME_F(self, 0x94), ME_F(self, 0x98), (col4){ c[0], c[1], c[2], cur[3] }, ME_F(data, 0x10), NULL);
+            set_all(so, ME_F(self, OC_WIDTH) * 0.98f, ME_F(self, OC_HEIGHT), ME_F(self, OC_LENGTH), (col4){ c[0], c[1], c[2], cur[3] }, ME_F(data, BDI_TIME), NULL);
             static unsigned lines; static float last;
             if (g_song_time < last) { lines = 0; last = g_song_time; }
-            if (lines < 6 && g_song_time - last > 0.5f) { lines++; last = g_song_time; slog("Chroma animated colour: wall at %.2f s, path %.2f, colour %.2f %.2f %.2f", ME_F(data, 0x10), t, c[0], c[1], c[2]); }
+            if (lines < 6 && g_song_time - last > 0.5f) { lines++; last = g_song_time; slog("Chroma animated colour: wall at %.2f s, path %.2f, colour %.2f %.2f %.2f", ME_F(data, BDI_TIME), t, c[0], c[1], c[2]); }
         }
     }
     g_an_applied++;
@@ -4530,7 +4510,7 @@ static void hk_PfObstUpdate(void *self, void *mi) {
     if (g_an_wait_notes && g_nx_noodle && self && !(g_perf & 64)) {
         void *data = *(void **)((char *)self + OC_DATA), *pv = *(void **)((char *)self + OC_PROVIDER);
         if (data && pv && an_transform_api(self)) {
-            float start = ME_F(data, 0x10) - ME_F(pv, 0x48) - 0.5f;
+            float start = ME_F(data, BDI_TIME) - ME_F(pv, MV_HALF_DUR) - 0.5f;
             unsigned h = (unsigned)(((uintptr_t)self >> 4) * 2654435761u) & (PF_HID - 1);
             if (g_song_time < start) {
                 if (g_hid[h] != self) {
@@ -4557,8 +4537,8 @@ static void hk_PfObstUpdate(void *self, void *mi) {
         const struct nx_entry *e = data && pv ? nx_tab_get(data) : NULL;
         if (e && (e->anim || e->track[0]) && (e->flags & (NX_F_FAKE | NX_F_UNINT))) {
             tk_advance();
-            float half = ME_F(pv, 0x48), span = ME_F(pv, 0x44) + ME_F(self, OC_DURATION), d0[4];
-            float t = span > 0 ? (g_song_time - (ME_F(data, 0x10) - half)) / span : 0;
+            float half = ME_F(pv, MV_HALF_DUR), span = ME_F(pv, MV_JUMP_DUR) + ME_F(self, OC_DURATION), d0[4];
+            float t = span > 0 ? (g_song_time - (ME_F(data, BDI_TIME) - half)) / span : 0;
             unsigned h = (unsigned)(((uintptr_t)self >> 4) * 2654435761u) & (PF_HID - 1);
             if (t < 0) t = 0;  // a wall that waits for its flight has the animation's first values
             if (t < 1 && ((g_ft_n + h) & 7) && an_get(e, AN_DISSOLVE, t, false, d0) && d0[0] <= 0 && an_transform_api(self)) {
@@ -4580,7 +4560,7 @@ static void hk_PfObstUpdate(void *self, void *mi) {
         void *data = *(void **)((char *)self + OC_DATA), *pv = *(void **)((char *)self + OC_PROVIDER);
         void *ev = *(void **)((char *)self + OC_FINISHED_EVENT);
         if (data && pv && ev && !*((char *)self + OC_DISSOLVING)) {
-            float njs = ME_F(pv, 0x34), half = ME_F(pv, 0x48), end = ME_F(data, 0x10) + ME_F(self, OC_DURATION);
+            float njs = ME_F(pv, MV_NJS), half = ME_F(pv, MV_HALF_DUR), end = ME_F(data, BDI_TIME) + ME_F(self, OC_DURATION);
             float margin = njs > 0.1f ? PF_BEHIND_M / njs : 100;
             if (margin < PF_BEHIND_S) margin = PF_BEHIND_S;
             // only well before the game would end it by itself (the flight ends half a jump after the wall's end)
@@ -4661,7 +4641,7 @@ static float *hk_SlSpawn(float *ret, void *md, void *sd, void *mi) {
     const struct nx_entry *e = md && sd && g_nx_count ? nx_tab_get(sd) : NULL;
     if (!e || !(e->flags & (NX_F_POSX | NX_F_POSY | NX_F_TAIL))) {
         if (g_nx_noodle && md && sd) {  // as for a plain note: the mod's own highest jump height
-            int h = ME_I(sd, 0x3C), t = ME_I(sd, 0x60);
+            int h = ME_I(sd, SLD_HEAD_LAYER), t = ME_I(sd, SLD_TAIL_LAYER);
             if (h >= 0 && h <= 2) ret[3] += nx_high((float)h) - game_high(md, h);
             if (t >= 0 && t <= 2) ret[7] += nx_high((float)t) - game_high(md, t);
         }
@@ -4672,14 +4652,14 @@ static float *hk_SlSpawn(float *ret, void *md, void *sd, void *mi) {
     const float *right = &ME_F(md, MD_RIGHT);
     float before[8]; memcpy(before, ret, sizeof(before));
     if (e->flags & NX_F_POSX) { float x = (num + e->px + half) * kLane; ret[0] = right[0] * x; ret[2] = right[2] * x; }
-    if (e->flags & NX_F_POSY) ret[3] += nx_high(e->py) - game_high(md, ME_I(sd, 0x3C));
+    if (e->flags & NX_F_POSY) ret[3] += nx_high(e->py) - game_high(md, ME_I(sd, SLD_HEAD_LAYER));
     if (e->flags & NX_F_TAIL) {
         float x = (num + e->tx + half) * kLane;
         ret[4] = right[0] * x; ret[6] = right[2] * x;
-        ret[7] += nx_high(e->ty) - game_high(md, ME_I(sd, 0x60));
+        ret[7] += nx_high(e->ty) - game_high(md, ME_I(sd, SLD_TAIL_LAYER));
     }
     if (g_sl_logged++ < 6) slog("Noodle %s: time %.2f s, head x %.2f -> %.2f (gravity base %.2f -> %.2f), tail x %.2f -> %.2f (%.2f -> %.2f)",
-                                ME_I(sd, 0x2C) == 1 ? "chain" : "arc", ME_F(sd, 0x10), before[0], ret[0], before[3], ret[3], before[4], ret[4], before[7], ret[7]);
+                                ME_I(sd, SLD_TYPE) == 1 ? "chain" : "arc", ME_F(sd, BDI_TIME), before[0], ret[0], before[3], ret[3], before[4], ret[4], before[7], ret[7]);
     return ret;
 }
 // The links of a chain: BurstSliderSpawner.ProcessSliderData (0x1B5C6E0) makes a NoteData for each link and hands
@@ -4719,22 +4699,22 @@ static void hk_SlInit(void *self, int length_type, void *sd, void *spawn, float 
     const struct nx_entry *e = sd && g_nx_count ? nx_tab_get(sd) : NULL;
     bool own = e && (e->flags & (NX_F_NJS | NX_F_OFFSET));
     if (self && g_mv.real && (g_mv.nclone || own)) {  // a pooled arc may still hold the provider of an earlier arc
-        void *want = own ? mv_clone(e) : NULL, *mvmt = *(void **)((char *)self + 0x48);
+        void *want = own ? mv_clone(e) : NULL, *mvmt = *(void **)((char *)self + SLC_MOVEMENT);
         if (!want) want = g_mv.real;
-        mv_set(self, 0x70, want);
-        if (mvmt) mv_set(mvmt, 0x28, want);
+        mv_set(self, SLC_PROVIDER, want);
+        if (mvmt) mv_set(mvmt, SLM_PROVIDER, want);
     }
     o_SlInit(self, length_type, sd, spawn, scale, random, mi);
-    if (e && self && (e->flags & NX_F_COLOR)) memcpy((char *)self + 0xE4, e->col, 16);
+    if (e && self && (e->flags & NX_F_COLOR)) memcpy((char *)self + SLC_COLOR, e->col, 16);
     if (self && g_an_nobjs && g_nx_noodle) {
         unsigned slot = SL_BASE;
         for (unsigned i = 0; i < SL_BASE && slot == SL_BASE; i++) if (g_sl_base[i].arc == self) slot = i;
         if (slot == SL_BASE) slot = g_sl_nbase++ % SL_BASE;
-        g_sl_base[slot].arc = self; memcpy(g_sl_base[slot].col, (char *)self + 0xE4, 16);
-        void *mvmt = *(void **)((char *)self + 0x48), *tr = mvmt ? *(void **)((char *)mvmt + 0x98) : NULL;
+        g_sl_base[slot].arc = self; memcpy(g_sl_base[slot].col, (char *)self + SLC_COLOR, 16);
+        void *mvmt = *(void **)((char *)self + SLC_MOVEMENT), *tr = mvmt ? *(void **)((char *)mvmt + SLM_TRANSFORM) : NULL;
         if (tr && g_tr.ready) g_tr.set_scale(tr, (an_v3){ 1, 1, 1 }, g_tr.m_set_scale);  // a pooled arc may carry the scale of an animated one
     }
-    if (e && g_sl_init_logged++ < 6) slog("Noodle arc: time %.2f s set up (flags 0x%x%s%s)", ME_F(sd, 0x10), e->flags, e->flags & NX_F_COLOR ? ", own colour" : "",
+    if (e && g_sl_init_logged++ < 6) slog("Noodle arc: time %.2f s set up (flags 0x%x%s%s)", ME_F(sd, BDI_TIME), e->flags, e->flags & NX_F_COLOR ? ", own colour" : "",
                                           own ? ", own speed or offset" : "");
 }
 typedef void (*SlUpdate_t)(void *self, void *mi);
@@ -4742,22 +4722,22 @@ static SlUpdate_t o_SlUpdate;
 static void hk_SlUpdate(void *self, void *mi) {
     o_SlUpdate(self, mi);
     if (!g_an_nobjs || !g_nx_noodle || !self) return;
-    void *sd = *(void **)((char *)self + 0xB0);
+    void *sd = *(void **)((char *)self + SLC_DATA);
     const struct nx_entry *e = sd ? nx_tab_get(sd) : NULL;
     if (!e || !(e->anim || e->track[0])) return;
     tk_advance();
-    char *mvmt = *(char **)((char *)self + 0x48); void *pv = *(void **)((char *)self + 0x70);
-    void *tr = mvmt ? *(void **)(mvmt + 0x98) : NULL;
+    char *mvmt = *(char **)((char *)self + SLC_MOVEMENT); void *pv = *(void **)((char *)self + SLC_PROVIDER);
+    void *tr = mvmt ? *(void **)(mvmt + SLM_TRANSFORM) : NULL;
     if (!mvmt || !pv || !tr || !an_transform_api(self)) return;
     // the mod's time of an arc's animation: since the head's jump began, over 0.75 of a jump plus the arc's length
-    float span = 1.5f * ME_F(pv, 0x48) + ME_F(sd, 0x50) - ME_F(sd, 0x10), t = span > 0 ? ME_F(mvmt, 0xA4) / span : 0, off[3], col[4];
+    float span = 1.5f * ME_F(pv, MV_HALF_DUR) + ME_F(sd, SLD_TAIL_TIME) - ME_F(sd, BDI_TIME), t = span > 0 ? ME_F(mvmt, SLM_TIME) / span : 0, off[3], col[4];
     if (t < 0) t = 0; else if (t > 1) t = 1;
     float def[3];
     bool has_pos = an_get(e, AN_POS, t, false, off), has_col = an_get(e, AN_COLOR, t, false, col), has_def = an_get(e, AN_DEFPOS, t, false, def);
     if (has_pos || has_def) {
         // In the lane's own axes: the definite position replaces the distance along the lane (the arc no longer
         // flies by itself) and shifts the arc sideways and up; the offset position is added.
-        const float *w = (const float *)(mvmt + 0x5C);
+        const float *w = (const float *)(mvmt + SLM_WORLD);
         float wi[4] = { -w[0], -w[1], -w[2], w[3] }, p[3], out[3];
         an_v3 got = g_tr.get_pos(tr, g_tr.m_get_pos);
         float in[3] = { got.x, got.y, got.z };
@@ -4777,22 +4757,22 @@ static void hk_SlUpdate(void *self, void *mi) {
     bool has_rot = an_get(e, AN_ROT, t, true, qa), has_lrot = an_get(e, AN_LROT, t, true, ql);
     // Dissolve as in the mod: the arc's own cutout effect (1 - dissolve), not its alpha.
     // VERIFIED (dump): SliderControllerBase._cutoutAnimateEffect 0x28, CutoutAnimateEffect.SetCutout(float) 0x1C629A0.
-    void *fx = has_dis ? *(void **)((char *)self + 0x28) : NULL;
+    void *fx = has_dis ? *(void **)((char *)self + SLC_CUTOUT) : NULL;
     if (fx) {
-        void (*set)(void *, float, const MethodInfo *) = AT(0x1C629A0);
+        void (*set)(void *, float, const MethodInfo *) = AT(T[T_X_CUTOUT_ANIM].rva);
         set(fx, 1 - (dis[0] < 0 ? 0 : dis[0] > 1 ? 1 : dis[0]), NULL);
     }
-    if (has_col) memcpy((char *)self + 0xE4, col, 16);
+    if (has_col) memcpy((char *)self + SLC_COLOR, col, 16);
     if (has_sc) g_tr.set_scale(tr, (an_v3){ sc[0], sc[1], sc[2] }, g_tr.m_set_scale);
     if (has_rot || has_lrot) {
-        float q[4]; memcpy(q, mvmt + 0x5C, 16);
+        float q[4]; memcpy(q, mvmt + SLM_WORLD, 16);
         if (has_rot) nx_quat_mul(q, qa, q);
         if (has_lrot) nx_quat_mul(q, ql, q);
         g_tr.set_rot(tr, (an_q){ q[0], q[1], q[2], q[3] }, g_tr.m_set_rot);
     }
     if ((has_pos || has_def || has_col || has_sc || has_rot || has_lrot) && g_sl_anim_logged < 6 && t > 0.3f) {
         g_sl_anim_logged++;
-        slog("Noodle animation arc: time %.2f s at %.3f of its path, offset %.2f %.2f %.2f, colour %.2f %.2f %.2f%s", ME_F(sd, 0x10), t, has_pos ? off[0] : 0,
+        slog("Noodle animation arc: time %.2f s at %.3f of its path, offset %.2f %.2f %.2f, colour %.2f %.2f %.2f%s", ME_F(sd, BDI_TIME), t, has_pos ? off[0] : 0,
              has_pos ? off[1] : 0, has_pos ? off[2] : 0, has_col ? col[0] : 0, has_col ? col[1] : 0, has_col ? col[2] : 0, has_col ? "" : " (none)");
         slog("Noodle animation arc: alpha %.2f%s, scale %.2f %.2f %.2f%s, rotation %s", has_col ? col[3] : 1, has_dis ? " (dissolve)" : "", has_sc ? sc[0] : 1,
              has_sc ? sc[1] : 1, has_sc ? sc[2] : 1, has_sc ? "" : " (none)", has_rot || has_lrot ? "set" : "none");

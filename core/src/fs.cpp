@@ -95,9 +95,17 @@ bool makeDirs(const std::string& p) {
     return isDir(p);
 }
 
+// lstat does not follow a link to a folder. On the PS4 lstat fails for every path, so stat is the
+// fallback there (sizes were all 0 and folders were never deleted without it).
+static int statNoFollow(const std::string& p, struct stat& st) {
+    if (::lstat(p.c_str(), &st) == 0) return 0;
+    if (errno == ENOENT) return -1;
+    return ::stat(p.c_str(), &st);
+}
+
 bool removeAll(const std::string& p) {
     struct stat st;
-    if (::lstat(p.c_str(), &st) != 0) return errno == ENOENT;
+    if (statNoFollow(p, st) != 0) return errno == ENOENT;
     if (!S_ISDIR(st.st_mode)) return ::unlink(p.c_str()) == 0;
     bool ok = true;
     for (const auto& n : listDir(p)) ok = removeAll(join(p, n)) && ok;
@@ -110,8 +118,16 @@ bool rename(const std::string& from, const std::string& to) {
 
 uint64_t treeSize(const std::string& p) {
     struct stat st;
-    if (::lstat(p.c_str(), &st) != 0) return 0;
-    if (S_ISREG(st.st_mode)) return static_cast<uint64_t>(st.st_size);
+    if (statNoFollow(p, st) != 0) return 0;
+    if (S_ISREG(st.st_mode)) {
+        // The size comes from the file itself: on the PS4 the size field of stat holds another value
+        // (the SDK's structure does not match the system's).
+        int fd = ::open(p.c_str(), O_RDONLY);
+        if (fd < 0) return 0;
+        const off_t end = ::lseek(fd, 0, SEEK_END);
+        ::close(fd);
+        return end > 0 ? static_cast<uint64_t>(end) : 0;
+    }
     if (!S_ISDIR(st.st_mode)) return 0;
     uint64_t total = 0;
     for (const auto& n : listDir(p)) total += treeSize(join(p, n));

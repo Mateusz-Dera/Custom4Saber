@@ -1,4 +1,4 @@
-# Custom4Saber game plugin for GoldHEN (Beat Saber 2.00).
+# Custom4Saber game plugin for GoldHEN (Beat Saber 2.04).
 # Needs OO_PS4_TOOLCHAIN (OpenOrbis PS4 Toolchain) and GOLDHEN_SDK (GoldHEN Plugins SDK, built:
 # libGoldHEN_Hook.a and build/crtprx.o), clang and ld.lld. Run `make`; the plugin lands in bin/.
 
@@ -29,7 +29,7 @@ all: $(TARGET)
 $(INTDIR) $(OUTDIR):
 	mkdir -p $@
 
-$(INTDIR)/main.o: main.c customdata.c customdata_targets.h lightid_tables.h | $(INTDIR)
+$(INTDIR)/main.o: main.c customdata.c customdata_targets.h fields.h lightid_tables.h | $(INTDIR)
 	$(CC) $(CFLAGS) -o $@ $<
 
 $(TARGET): $(OBJS) | $(OUTDIR)

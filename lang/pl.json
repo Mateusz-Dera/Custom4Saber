@@ -57,5 +57,13 @@
   "app.mappedBy": "Mapa: {name}",
   "app.rating": "ocena {n}%",
   "app.pluginInstalled": "Wtyczka gry zainstalowana. Uruchom ponownie Beat Saber, jeśli jest włączony.",
-  "app.pluginFailed": "Nie udało się zainstalować wtyczki gry"
+  "app.pluginFailed": "Nie udało się zainstalować wtyczki gry",
+  "app.tabImport": "Import",
+  "app.own": "Własna",
+  "app.imported": "✓ Zainstalowana",
+  "app.importDisk": "Dysk konsoli",
+  "app.importUsb": "USB {n}",
+  "app.importEmpty1": "Skopiuj foldery piosenek lub pliki .zip do folderu Custom4Saber",
+  "app.importEmpty2": "na pendrive albo do /data/Custom4Saber na konsoli.",
+  "app.hintImport": "✕ Zainstaluj"
 }

@@ -2,9 +2,10 @@
 Custom songs for Beat Saber on a jailbroken PS4, downloaded from [BeatSaver](https://beatsaver.com) by an app on the console's home screen.
 
 ## Info:
-[![Version](https://img.shields.io/badge/Version-1.00-grey.svg?labelColor=white)](https://github.com/Mateusz-Dera/Custom4Saber/blob/main/README.md)
+[![Version](https://img.shields.io/badge/Version-2.00-grey.svg?labelColor=white)](https://github.com/Mateusz-Dera/Custom4Saber/blob/main/README.md)
 ![Firmware](https://img.shields.io/badge/Firmware-13.52-grey.svg?labelColor=white)
-![Beat Saber](https://img.shields.io/badge/Beat%20Saber-2.00-grey.svg?labelColor=white)
+![GoldHEN](https://img.shields.io/badge/GoldHEN-2.4b18.12-grey.svg?labelColor=white)
+![Beat Saber](https://img.shields.io/badge/Beat%20Saber-2.04-grey.svg?labelColor=white)
 
 [![PlayStation 4](https://img.shields.io/badge/PlayStation%204-003791?logo=playstation4&logoColor=fff)](#)
 [![GoldHEN](https://img.shields.io/badge/GoldHEN-D4AF37?logoColor=000)](#)
@@ -13,6 +14,7 @@ Custom songs for Beat Saber on a jailbroken PS4, downloaded from [BeatSaver](htt
 [![CMake](https://img.shields.io/badge/CMake-064F8C?logo=cmake&logoColor=fff)](#)
 
 > [!Important]
+> Tested with Beat Saber <b>CUSA12878</b> only. Other game versions may work, but they were not tested.<br>
 > Everything was tested on a <b>PS4 Pro</b> only.<br>
 > Maps with mods or with a large number of objects may not work correctly on weaker models.<br>
 > This is an unofficial fan project. It is not affiliated with, endorsed by or sponsored by Beat Games, Meta or Sony.<br>
@@ -26,17 +28,23 @@ Custom songs for Beat Saber on a jailbroken PS4, downloaded from [BeatSaver](htt
 |:---|:---|
 |Console|PlayStation 4 Pro|
 |Firmware|13.52|
-|Jailbreak|GoldHEN|
-|Game|Beat Saber 2.00|
+|Jailbreak|GoldHEN 2.4b18.12|
+|Game|Beat Saber 2.04, US version (CUSA12878)|
 
 ### What it does:
 - Searches BeatSaver from an app on the home screen.
 - Shows cover, tags and details of a song and plays a preview.
 - Downloads songs and installs them into <b>/data/BeatSaberCustomSongs/CustomLevels/</b>.
+- Installs your own songs from a <b>Custom4Saber</b> folder on a USB drive or on the console disk.
 - Makes Beat Saber list and play the installed songs.
 
 > [!Note]
 > Does not change the original songs or the save file.
+
+### Own songs:
+1\. Put song folders (each with its <b>Info.dat</b>) or <b>.zip</b> files into a folder named <b>Custom4Saber</b> on a USB drive, or into <b>/data/Custom4Saber</b> on the console.
+
+2\. Open the <b>Import</b> tab of the app and install the songs you want. They show in the <b>Downloaded</b> tab with the label <b>Own</b>.
 
 ### Maps that use PC mods:
 Many maps on BeatSaver are made for mods of the PC game. Those mods do not exist on PS4; the plugin has its own code for what they do.
@@ -85,10 +93,6 @@ make
 ```
 
 ## Installation:
-
-> [!Important]
-> Needs Beat Saber <b>2.00</b>: the plugin uses addresses inside this game version and turns itself off with another one.<br>
-> Tested on firmware <b>13.52</b> only. Other firmware versions may work.
 
 1\. Copy the built package to the main folder of a USB drive (exFAT or FAT32), plug the drive into the console and install the package: <b>Settings > GoldHEN > Package Installer</b>.
 

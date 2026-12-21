@@ -57,5 +57,13 @@
   "app.mappedBy": "Mapped by {name}",
   "app.rating": "rating {n}%",
   "app.pluginInstalled": "Game plugin installed. Restart Beat Saber if it is running.",
-  "app.pluginFailed": "Could not install the game plugin"
+  "app.pluginFailed": "Could not install the game plugin",
+  "app.tabImport": "Import",
+  "app.own": "Own",
+  "app.imported": "✓ Installed",
+  "app.importDisk": "Console disk",
+  "app.importUsb": "USB {n}",
+  "app.importEmpty1": "Put song folders or .zip files into a folder named Custom4Saber",
+  "app.importEmpty2": "on a USB drive, or into /data/Custom4Saber on the console.",
+  "app.hintImport": "✕ Install"
 }

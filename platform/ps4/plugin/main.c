@@ -1,4 +1,4 @@
-// Custom4Saber: GoldHEN plugin for Beat Saber on PS4 (CUSA12878 v02.00, Unity 2022.3.33f1).
+// Custom4Saber: GoldHEN plugin for Beat Saber on PS4 (CUSA12878 v02.04, Unity 2022.3.33f1).
 // The PS4 build compiles the custom level loader out; this plugin supplies the missing glue:
 //   1. SinglePlayerLevelSelectionFlowCoordinator.get_enableCustomLevels -> true (code patch)
 //   2. Task.FromResult<BeatmapLevelsRepository>(null) (the inlined ReloadCustomLevelPackCollectionAsync)
@@ -27,9 +27,9 @@
 #define attr_public __attribute__((visibility("default")))
 
 attr_public const char *g_pluginName = "custom4saber";
-attr_public const char *g_pluginDesc = "Custom songs for Beat Saber 2.00";
+attr_public const char *g_pluginDesc = "Custom songs for Beat Saber 2.04";
 attr_public const char *g_pluginAuth = "Custom4Saber";
-attr_public uint32_t g_pluginVersion = 0x00000100;
+attr_public uint32_t g_pluginVersion = 0x00000200;
 
 #define LOG_PATH     "/data/BeatSaberCustomSongs/custom4saber.log"
 #define LOG_FLAG     "/data/BeatSaberCustomSongs/log"  // the log is written only when this file exists (checked at load)
@@ -109,6 +109,12 @@ static Il2CppClass *(*p_object_get_class)(void *);
 static uint32_t (*p_gchandle_new)(Il2CppObject *, bool);
 static void (*p_gchandle_free)(uint32_t);
 static const Il2CppImage *(*p_get_corlib)(void);
+static const MethodInfo *(*p_class_get_methods)(Il2CppClass *, void **);
+static const char *(*p_method_get_name)(const MethodInfo *);
+static uint32_t (*p_method_get_param_count)(const MethodInfo *);
+static uint32_t (*p_method_get_flags)(const MethodInfo *, uint32_t *);
+static Il2CppClass *(*p_class_get_nested_types)(Il2CppClass *, void **);
+static Il2CppObject *(*p_method_get_object)(const MethodInfo *, Il2CppClass *);
 
 struct api_ent { const char *name; void **fn; };
 #define API(var, sym) { sym, (void **)&var }
@@ -138,6 +144,12 @@ static struct api_ent g_api[] = {
     API(p_gchandle_new, "il2cpp_gchandle_new"),
     API(p_gchandle_free, "il2cpp_gchandle_free"),
     API(p_get_corlib, "il2cpp_get_corlib"),
+    API(p_class_get_methods, "il2cpp_class_get_methods"),
+    API(p_method_get_name, "il2cpp_method_get_name"),
+    API(p_method_get_param_count, "il2cpp_method_get_param_count"),
+    API(p_method_get_flags, "il2cpp_method_get_flags"),
+    API(p_class_get_nested_types, "il2cpp_class_get_nested_types"),
+    API(p_method_get_object, "il2cpp_method_get_object"),
 };
 #define N_API (sizeof(g_api) / sizeof(g_api[0]))
 
@@ -158,87 +170,100 @@ static void nx_obst_spawn(float *ret, void *md, void *obst);
 static uint64_t g_base; // text segment of Il2CppUserAssemblies.prx (RVA 0)
 #define AT(rva) ((void *)(g_base + (rva)))
 
-// ---------------------------------------------------------------- game code (v02.00 RVAs)
+// ---------------------------------------------------------------- game code (v02.04 RVAs)
 
-struct target { const char *name; uint32_t rva; const char *exp; int explen; };
+// name: label for the log. rva: address in the US game 2.04, used only when the name lookup fails.
+// exp, explen: first code bytes the plugin relies on (checked at the address in use).
+// sym: "Namespace.Class.Nested$$Method" as the game's metadata names it; ord: which of the methods with
+// that name in the class (0 = first). The address comes from the metadata at start, so a build of the
+// game with the same code at other addresses (another region) works too.
+// sig: 0 = not known, else SIG(parameter count, static) of the method in Beat Saber 2.04.
+struct target { const char *name; uint32_t rva; const char *exp; int explen; const char *sym; int ord; int sig; };
+#define SIG(argc, is_static) (1 + (argc) + ((is_static) ? 0x100 : 0))
 enum {
     T_GET_ENABLE_CUSTOM, T_FROMRESULT_OBJ, T_FROMRESULT_BOOL, T_LOAD_FROM_AB, T_CHECK_FROM_AB, T_ENTITLEMENT,
-    T_INIT_META, T_FUNC_CTOR, T_ACTION_CTOR, T_SPRITE_LOADER_CTOR, T_AUDIO_LOADER_CREATE, T_FS_PREVIEW_CTOR,
+    T_FUNC_CTOR, T_ACTION_CTOR, T_SPRITE_LOADER_CTOR, T_AUDIO_LOADER_CREATE, T_FS_PREVIEW_CTOR,
     T_BASIC_DATA_CTOR, T_LEVEL_CTOR, T_PACK_CTOR, T_REPO_CTOR, T_FS_LEVEL_DATA_CTOR, T_FILE_DIFF_CTOR,
     T_MODEL_LOAD, T_MODEL_CHECK, T_REPO_ADD, T_REPO_GET, T_EVENTSYSTEM_UPDATE, T_ATSC_UPDATE,
-    T_ME_NOTE_SPAWN, T_ME_OBST_SPAWN, T_ME_ROW_FINISH, T_ME_V2_NOTE, T_ME_V2_OBST, T_ME_V3_NOTE, T_ME_V3_BOMB, T_ME_V3_OBST, T_ME_OBST_MERGE, T_LIVENESS, T_ME_NOTE_COPY, T_ME_NOTE_COPYWITH, T_ME_OBST_COPY, NX_TARGET_IDS, T_COUNT
+    T_ME_NOTE_SPAWN, T_ME_OBST_SPAWN, T_ME_ROW_FINISH, T_ME_V2_NOTE, T_ME_V2_OBST, T_ME_V3_NOTE, T_ME_V3_BOMB, T_ME_V3_OBST, T_ME_OBST_MERGE, T_LIVENESS, T_ME_NOTE_COPY, T_ME_NOTE_COPYWITH, T_ME_OBST_COPY, NX_TARGET_IDS,
+    T_X_RING_FIRST, T_X_RING_ADD, T_X_CUTOUT, T_X_STRETCH_SETALL, T_X_CUTOUT_ANIM, T_COUNT
 };
-static const struct target T[T_COUNT] = {
-    [T_GET_ENABLE_CUSTOM] = { "SinglePlayerLevelSelectionFlowCoordinator.get_enableCustomLevels", 0x1C1B170,
-                              "\x48\x8b\x87\x08\x01\x00\x00\x0f\xb6\x40\x10\xc3", 12 },
-    [T_FROMRESULT_OBJ] = { "Task.FromResult<object>", 0xC3A320, "\x55\x48\x89\xe5\x41\x56\x53\x48\x8b\x46\x38\x48\x89\xfb", 14 },
-    [T_FROMRESULT_BOOL] = { "Task.FromResult<bool>", 0xC39DB0, "\x55\x48\x89\xe5\x41\x56\x53\x48\x8b\x46\x38\x89\xfb\x48\x85\xc0", 16 },
-    [T_LOAD_FROM_AB] = { "BeatmapLevelLoader.LoadBeatmapLevelDataFromAssetBundle", 0x97A800,
-                         "\x55\x48\x89\xe5\x41\x57\x41\x56\x41\x55\x41\x54\x53\x48\x83\xec\x78", 17 },
-    [T_CHECK_FROM_AB] = { "BeatmapLevelLoader.CheckBeatmapLevelDataFromAssetBundleExistsAsync", 0x97A6C0,
-                          "\x55\x48\x89\xe5\x41\x57\x41\x56\x41\x55\x41\x54\x53\x48\x83\xec\x58", 17 },
-    [T_ENTITLEMENT] = { "BeatmapLevelsEntitlementModel.GetLevelEntitlementStatusAsync", 0x986590,
-                        "\x55\x48\x89\xe5\x41\x57\x41\x56\x53\x50\x80\x3d\x87\x77\xfb\x03\x00", 17 },
-    [T_INIT_META] = { "il2cpp InitializeRuntimeMetadata", 0x2620D0, "\x55\x48\x89\xe5\x41\x57\x41\x56\x41\x54\x53\x48\x83\xec\x20", 15 },
-    [T_FUNC_CTOR] = { "Func<object,ulong,ulong>.ctor", 0x1241B00, "\x48\x8b\x42\x08\x48\x89\x47\x10\x48\x89\x57\x28\x48\x89\x77\x20", 16 },
-    [T_ACTION_CTOR] = { "UnityAction<object>.ctor", 0xF7DA40, "\x48\x8b\x42\x08\x48\x89\x47\x10\x48\x89\x57\x28\x48\x89\x77\x20", 16 },
-    [T_SPRITE_LOADER_CTOR] = { "SpriteAsyncLoader.ctor", 0x1D729C0, "\x55\x48\x89\xe5\x41\x57\x41\x56\x41\x55\x41\x54\x53\x50\x80\x3d", 16 },
-    [T_AUDIO_LOADER_CREATE] = { "AudioClipAsyncLoader.CreateDefault", 0x1D6E810, "\x55\x48\x89\xe5\x41\x56\x53", 7 },
-    [T_FS_PREVIEW_CTOR] = { "FileSystemPreviewMediaData.ctor", 0x98A420, "\x55\x48\x89\xe5\x41\x57\x41\x56\x41\x55\x41\x54\x53\x48\x83\xec\x18", 17 },
-    [T_BASIC_DATA_CTOR] = { "BeatmapBasicData.ctor", 0x97CE00, "\xc5\xf8\x10\x54\x24\x10\x8b\x44\x24\x08\xc5\xfa\x11\x47\x10", 15 },
-    [T_LEVEL_CTOR] = { "BeatmapLevel.ctor", 0x97DA90, "\xc5\xf8\x10\x74\x24\x28\xc5\xf8\x10\x7c\x24\x08\x8b\x44\x24\x20", 16 },
-    [T_PACK_CTOR] = { "BeatmapLevelPack.ctor", 0x9852F0, "\x55\x48\x89\xe5\x41\x57\x41\x56\x41\x55\x41\x54", 12 },
-    [T_REPO_CTOR] = { "BeatmapLevelsRepository.ctor", 0x9857E0, "\x55\x48\x89\xe5\x41\x57\x41\x56\x41\x55\x41\x54", 12 },
-    [T_FS_LEVEL_DATA_CTOR] = { "FileSystemBeatmapLevelData.ctor", 0x989BE0, "\x48\x89\x77\x20\x48\x89\x57\x10\x48\x89\x4f\x18\x4c\x89\x47\x28\xc3", 17 },
-    [T_FILE_DIFF_CTOR] = { "FileDifficultyBeatmap.ctor", 0x989940, "\x48\x89\x77\x10\x48\x89\x57\x18\xc3", 9 },
-    [T_MODEL_LOAD] = { "BeatmapLevelsModel.LoadBeatmapLevelDataAsync", 0x987860,
-                       "\x55\x48\x89\xe5\x41\x57\x41\x56\x41\x55\x41\x54\x53\x48\x83\xec\x68", 17 },
-    [T_MODEL_CHECK] = { "BeatmapLevelsModel.CheckBeatmapLevelDataExistsAsync", 0x9879A0,
-                        "\x55\x48\x89\xe5\x41\x57\x41\x56\x41\x55\x41\x54\x53\x48\x83\xec\x68", 17 },
-    [T_REPO_ADD] = { "BeatmapLevelsRepository.AddBeatmapLevel", 0x985D70, "\x55\x48\x89\xe5\x41\x57\x41\x56\x53\x50\x80\x3d", 12 },
-    [T_EVENTSYSTEM_UPDATE] = { "UnityEngine.EventSystems.EventSystem.Update", 0x31CFD90,
-                               "\x55\x48\x89\xe5\x41\x57\x41\x56\x41\x55\x41\x54\x53\x50\x80\x3d", 16 },
-    [T_ATSC_UPDATE] = { "AudioTimeSyncController.Update", 0x1B3E1D0,
-                        "\x55\x48\x89\xe5\x41\x57\x41\x56\x53\x48\x83\xec\x18\x80\x3d", 15 },
-    [T_ME_NOTE_SPAWN] = { "BeatmapObjectSpawnMovementData.GetJumpingNoteSpawnData", 0x1B5BBD0,
-                          "\x55\x48\x89\xe5\x41\x57\x41\x56\x53\x48\x83\xec\x48\x44\x8b\x4a\x48", 17 },
-    [T_ME_OBST_SPAWN] = { "BeatmapObjectSpawnMovementData.GetObstacleSpawnData", 0x1B5BED0,
-                          "\x55\x48\x89\xe5\x41\x57\x41\x56\x41\x55\x41\x54\x53\x48\x83\xec\x28\x80\x3d", 19 },
-    [T_ME_ROW_FINISH] = { "BeatmapObjectsInTimeRowProcessor.HandleCurrentTimeSliceAllNotesAndSlidersDidFinishTimeSlice", 0x3575A0,
-                          "\x55\x48\x89\xe5\x41\x57\x41\x56\x41\x55\x41\x54\x53\x48\x83\xec\x68", 17 },
-    [T_ME_V2_NOTE] = { "BeatmapDataLoaderVersion2_6_0AndEarlier.ColorNoteConverter.Convert", 0x9EF0E0,
-                       "\x55\x48\x89\xe5\x41\x57\x41\x56\x41\x55\x41\x54\x53\x48\x83\xec\x18\x8b\x46\x1c", 20 },
-    [T_ME_V2_OBST] = { "BeatmapDataLoaderVersion2_6_0AndEarlier.ObstacleConverter.Convert", 0x9EF450,
-                       "\x55\x48\x89\xe5\x41\x57\x41\x56\x41\x55\x41\x54\x53\x48\x83\xec\x18\x80\x3d", 19 },
-    [T_ME_V3_NOTE] = { "BeatmapDataLoaderVersion3.ColorNoteConverter.Convert", 0x9E8F50,
-                       "\x55\x48\x89\xe5\x41\x57\x41\x56\x41\x55\x41\x54\x53\x48\x83\xec\x18\xc5\xfa\x10\x46\x10", 22 },
-    [T_ME_V3_BOMB] = { "BeatmapDataLoaderVersion3.BombNoteConverter.Convert", 0x9E9090,
-                       "\x55\x48\x89\xe5\x41\x57\x41\x56\x41\x54\x53\x48\x83\xec\x10\xc5\xfa\x10\x46\x10", 20 },
-    [T_ME_V3_OBST] = { "BeatmapDataLoaderVersion3.ObstacleConverter.Convert", 0x9E9190,
-                       "\x55\x48\x89\xe5\x41\x57\x41\x56\x41\x54\x53\x48\x83\xec\x10\x80\x3d", 17 },
-    [T_ME_OBST_MERGE] = { "BeatmapDataObstaclesMergingTransform.ProcessData", 0x95F930,
-                          "\x55\x48\x89\xe5\x41\x57\x41\x56\x41\x54\x53\x80\x3d", 13 },
-    [T_LIVENESS] = { "liveness: process object", 0x341310, "\x48\x85\xff\x0f\x84\xca\x00\x00\x00\x55\x48\x89\xe5\x41\x57", 15 },
-    [T_ME_NOTE_COPY] = { "NoteData.GetCopy", 0x354D70, "\x55\x48\x89\xe5\x41\x56\x53\x48\x83\xec\x40\x80\x3d", 13 },
-    [T_ME_NOTE_COPYWITH] = { "NoteData.CopyWith", 0x355150, "\x55\x48\x89\xe5\x41\x57\x41\x56\x41\x55\x41\x54\x53\x48\x83\xec\x58", 17 },
-    [T_ME_OBST_COPY] = { "ObstacleData.GetCopy", 0x355890, "\x55\x48\x89\xe5\x41\x57\x41\x56\x53\x48\x83\xec\x18\x80\x3d", 15 },
+static struct target T[T_COUNT] = {
+    [T_GET_ENABLE_CUSTOM] = { "SinglePlayerLevelSelectionFlowCoordinator.get_enableCustomLevels", 0x1C1A250,
+                              "\x48\x8b\x87\x08\x01\x00\x00\x0f\xb6\x40\x10\xc3", 12, "SinglePlayerLevelSelectionFlowCoordinator$$get_enableCustomLevels", 0, SIG(0, 0) },
+    [T_FROMRESULT_OBJ] = { "Task.FromResult<object>", 0xC3A990, "\x55\x48\x89\xe5\x41\x56\x53\x48\x8b\x46\x38\x48\x89\xfb", 14 },
+    [T_FROMRESULT_BOOL] = { "Task.FromResult<bool>", 0xC3A420, "\x55\x48\x89\xe5\x41\x56\x53\x48\x8b\x46\x38\x89\xfb\x48\x85\xc0", 16 },
+    [T_LOAD_FROM_AB] = { "BeatmapLevelLoader.LoadBeatmapLevelDataFromAssetBundle", 0x97A790,
+                         "\x55\x48\x89\xe5\x41\x57\x41\x56\x41\x55\x41\x54\x53\x48\x83\xec\x78", 17, "BeatmapLevelLoader$$LoadBeatmapLevelDataFromAssetBundle", 0, SIG(3, 0) },
+    [T_CHECK_FROM_AB] = { "BeatmapLevelLoader.CheckBeatmapLevelDataFromAssetBundleExistsAsync", 0x97A650,
+                          "\x55\x48\x89\xe5\x41\x57\x41\x56\x41\x55\x41\x54\x53\x48\x83\xec\x58", 17, "BeatmapLevelLoader$$CheckBeatmapLevelDataFromAssetBundleExistsAsync", 0, SIG(3, 0) },
+    [T_ENTITLEMENT] = { "BeatmapLevelsEntitlementModel.GetLevelEntitlementStatusAsync", 0x986520,
+                        "\x55\x48\x89\xe5\x41\x57\x41\x56\x53\x50\x80\x3d", 12, "BeatmapLevelsEntitlementModel$$GetLevelEntitlementStatusAsync", 0, SIG(2, 0) },
+    [T_FUNC_CTOR] = { "Func<object,ulong,ulong>.ctor", 0x1241D40, "\x48\x8b\x42\x08\x48\x89\x47\x10\x48\x89\x57\x28\x48\x89\x77\x20", 16 },
+    [T_ACTION_CTOR] = { "UnityAction<object>.ctor", 0xF7DC80, "\x48\x8b\x42\x08\x48\x89\x47\x10\x48\x89\x57\x28\x48\x89\x77\x20", 16 },
+    [T_SPRITE_LOADER_CTOR] = { "SpriteAsyncLoader.ctor", 0x1D727C0, "\x55\x48\x89\xe5\x41\x57\x41\x56\x41\x55\x41\x54\x53\x50\x80\x3d", 16, "SpriteAsyncLoader$$.ctor", 0, SIG(3, 0) },
+    [T_AUDIO_LOADER_CREATE] = { "AudioClipAsyncLoader.CreateDefault", 0x1D6E610, "\x55\x48\x89\xe5\x41\x56\x53", 7, "AudioClipAsyncLoader$$CreateDefault", 0, SIG(0, 1) },
+    [T_FS_PREVIEW_CTOR] = { "FileSystemPreviewMediaData.ctor", 0x98A3B0, "\x55\x48\x89\xe5\x41\x57\x41\x56\x41\x55\x41\x54\x53\x48\x83\xec\x18", 17, "FileSystemPreviewMediaData$$.ctor", 0, SIG(5, 0) },
+    [T_BASIC_DATA_CTOR] = { "BeatmapBasicData.ctor", 0x97CD90, "\xc5\xf8\x10\x54\x24\x10\x8b\x44\x24\x08\xc5\xfa\x11\x47\x10", 15, "BeatmapBasicData$$.ctor", 0, SIG(10, 0) },
+    [T_LEVEL_CTOR] = { "BeatmapLevel.ctor", 0x97DA20, "\xc5\xf8\x10\x74\x24\x28\xc5\xf8\x10\x7c\x24\x08\x8b\x44\x24\x20", 16, "BeatmapLevel$$.ctor", 0, SIG(17, 0) },
+    [T_PACK_CTOR] = { "BeatmapLevelPack.ctor", 0x985280, "\x55\x48\x89\xe5\x41\x57\x41\x56\x41\x55\x41\x54", 12, "BeatmapLevelPack$$.ctor", 0, SIG(8, 0) },
+    [T_REPO_CTOR] = { "BeatmapLevelsRepository.ctor", 0x985770, "\x55\x48\x89\xe5\x41\x57\x41\x56\x41\x55\x41\x54", 12, "BeatmapLevelsRepository$$.ctor", 0, SIG(1, 0) },
+    [T_FS_LEVEL_DATA_CTOR] = { "FileSystemBeatmapLevelData.ctor", 0x989B70, "\x48\x89\x77\x20\x48\x89\x57\x10\x48\x89\x4f\x18\x4c\x89\x47\x28\xc3", 17, "FileSystemBeatmapLevelData$$.ctor", 0, SIG(4, 0) },
+    [T_FILE_DIFF_CTOR] = { "FileDifficultyBeatmap.ctor", 0x9898D0, "\x48\x89\x77\x10\x48\x89\x57\x18\xc3", 9, "FileDifficultyBeatmap$$.ctor", 0, SIG(2, 0) },
+    [T_MODEL_LOAD] = { "BeatmapLevelsModel.LoadBeatmapLevelDataAsync", 0x9877F0,
+                       "\x55\x48\x89\xe5\x41\x57\x41\x56\x41\x55\x41\x54\x53\x48\x83\xec\x68", 17, "BeatmapLevelsModel$$LoadBeatmapLevelDataAsync", 0, SIG(3, 0) },
+    [T_MODEL_CHECK] = { "BeatmapLevelsModel.CheckBeatmapLevelDataExistsAsync", 0x987930,
+                        "\x55\x48\x89\xe5\x41\x57\x41\x56\x41\x55\x41\x54\x53\x48\x83\xec\x68", 17, "BeatmapLevelsModel$$CheckBeatmapLevelDataExistsAsync", 0, SIG(3, 0) },
+    [T_REPO_ADD] = { "BeatmapLevelsRepository.AddBeatmapLevel", 0x985D00, "\x55\x48\x89\xe5\x41\x57\x41\x56\x53\x50\x80\x3d", 12, "BeatmapLevelsRepository$$AddBeatmapLevel", 0, SIG(2, 0) },
+    [T_EVENTSYSTEM_UPDATE] = { "UnityEngine.EventSystems.EventSystem.Update", 0x31D15B0,
+                               "\x55\x48\x89\xe5\x41\x57\x41\x56\x41\x55\x41\x54\x53\x50\x80\x3d", 16, "UnityEngine.EventSystems.EventSystem$$Update", 0, SIG(0, 0) },
+    [T_ATSC_UPDATE] = { "AudioTimeSyncController.Update", 0x1B3E500,
+                        "\x55\x48\x89\xe5\x41\x57\x41\x56\x41\x55\x41\x54\x53\x48\x83\xec\x78", 17, "AudioTimeSyncController$$Update", 0, SIG(0, 0) },
+    [T_ME_NOTE_SPAWN] = { "BeatmapObjectSpawnMovementData.GetJumpingNoteSpawnData", 0x1B5C590,
+                          "\x55\x48\x89\xe5\x41\x57\x41\x56\x53\x48\x83\xec\x48\x44\x8b\x4a\x48", 17, "BeatmapObjectSpawnMovementData$$GetJumpingNoteSpawnData", 0, SIG(1, 0) },
+    [T_ME_OBST_SPAWN] = { "BeatmapObjectSpawnMovementData.GetObstacleSpawnData", 0x1B5C890,
+                          "\x55\x48\x89\xe5\x41\x57\x41\x56\x41\x55\x41\x54\x53\x48\x83\xec\x28\x80\x3d", 19, "BeatmapObjectSpawnMovementData$$GetObstacleSpawnData", 0, SIG(1, 0) },
+    [T_ME_ROW_FINISH] = { "BeatmapObjectsInTimeRowProcessor.HandleCurrentTimeSliceAllNotesAndSlidersDidFinishTimeSlice", 0x3574C0,
+                          "\x55\x48\x89\xe5\x41\x57\x41\x56\x41\x55\x41\x54\x53\x48\x83\xec\x68", 17, "BeatmapObjectsInTimeRowProcessor$$HandleCurrentTimeSliceAllNotesAndSlidersDidFinishTimeSlice", 0, SIG(2, 0) },
+    [T_ME_V2_NOTE] = { "BeatmapDataLoaderVersion2_6_0AndEarlier.ColorNoteConverter.Convert", 0x9EF220,
+                       "\x55\x48\x89\xe5\x41\x57\x41\x56\x41\x55\x41\x54\x53\x48\x83\xec\x18\x8b\x46\x1c", 20, "BeatmapDataLoaderVersion2_6_0AndEarlier.BeatmapDataLoader.ColorNoteConverter$$Convert", 0, SIG(1, 0) },
+    [T_ME_V2_OBST] = { "BeatmapDataLoaderVersion2_6_0AndEarlier.ObstacleConverter.Convert", 0x9EF590,
+                       "\x55\x48\x89\xe5\x41\x57\x41\x56\x41\x55\x41\x54\x53\x48\x83\xec\x18\x80\x3d", 19, "BeatmapDataLoaderVersion2_6_0AndEarlier.BeatmapDataLoader.ObstacleConverter$$Convert", 0, SIG(1, 0) },
+    [T_ME_V3_NOTE] = { "BeatmapDataLoaderVersion3.ColorNoteConverter.Convert", 0x9E9090,
+                       "\x55\x48\x89\xe5\x41\x57\x41\x56\x41\x55\x41\x54\x53\x48\x83\xec\x18\xc5\xfa\x10\x46\x10", 22, "BeatmapDataLoaderVersion3.BeatmapDataLoader.ColorNoteConverter$$Convert", 0, SIG(1, 0) },
+    [T_ME_V3_BOMB] = { "BeatmapDataLoaderVersion3.BombNoteConverter.Convert", 0x9E91D0,
+                       "\x55\x48\x89\xe5\x41\x57\x41\x56\x41\x54\x53\x48\x83\xec\x10\xc5\xfa\x10\x46\x10", 20, "BeatmapDataLoaderVersion3.BeatmapDataLoader.BombNoteConverter$$Convert", 0, SIG(1, 0) },
+    [T_ME_V3_OBST] = { "BeatmapDataLoaderVersion3.ObstacleConverter.Convert", 0x9E92D0,
+                       "\x55\x48\x89\xe5\x41\x57\x41\x56\x41\x54\x53\x48\x83\xec\x10\x80\x3d", 17, "BeatmapDataLoaderVersion3.BeatmapDataLoader.ObstacleConverter$$Convert", 0, SIG(1, 0) },
+    [T_ME_OBST_MERGE] = { "BeatmapDataObstaclesMergingTransform.ProcessData", 0x95F8A0,
+                          "\x55\x48\x89\xe5\x41\x57\x41\x56\x41\x54\x53\x80\x3d", 13, "BeatmapDataObstaclesMergingTransform.<>c__DisplayClass0_0$$<CreateTransformedData>g__ProcessData|0", 0 },
+    [T_LIVENESS] = { "liveness: process object", 0x341230, "\x48\x85\xff\x0f\x84\xca\x00\x00\x00\x55\x48\x89\xe5\x41\x57", 15 },
+    [T_ME_NOTE_COPY] = { "NoteData.GetCopy", 0x354C90, "\x55\x48\x89\xe5\x41\x56\x53\x48\x83\xec\x40\x80\x3d", 13, "NoteData$$GetCopy", 0, SIG(0, 0) },
+    [T_ME_NOTE_COPYWITH] = { "NoteData.CopyWith", 0x355070, "\x55\x48\x89\xe5\x41\x57\x41\x56\x41\x55\x41\x54\x53\x48\x83\xec\x58", 17, "NoteData$$CopyWith", 0, SIG(16, 0) },
+    [T_ME_OBST_COPY] = { "ObstacleData.GetCopy", 0x3557B0, "\x55\x48\x89\xe5\x41\x57\x41\x56\x53\x48\x83\xec\x18\x80\x3d", 15, "ObstacleData$$GetCopy", 0, SIG(0, 0) },
     NX_TARGET_ROWS
-    [T_REPO_GET] = { "BeatmapLevelsRepository.GetBeatmapLevelById", 0x985D00, "\x55\x48\x89\xe5\x41\x57\x41\x56\x53\x50\x80\x3d", 12 },
+    [T_REPO_GET] = { "BeatmapLevelsRepository.GetBeatmapLevelById", 0x985C90, "\x55\x48\x89\xe5\x41\x57\x41\x56\x53\x50\x80\x3d", 12, "BeatmapLevelsRepository$$GetBeatmapLevelById", 0, SIG(1, 0) },    [T_X_RING_FIRST] = { "TrackLaneRingsRotationEffect.GetFirstRingDestinationRotationAngle", 0x1CA0100, "", 0,
+                         "TrackLaneRingsRotationEffect$$GetFirstRingDestinationRotationAngle", 0, SIG(0, 0) },
+    [T_X_RING_ADD] = { "TrackLaneRingsRotationEffect.AddRingRotationEffect", 0x1C9FCC0, "", 0,
+                       "TrackLaneRingsRotationEffect$$AddRingRotationEffect", 0, SIG(4, 0) },
+    [T_X_CUTOUT] = { "CutoutEffect.SetCutout(float)", 0x1C635D0, "", 0, "CutoutEffect$$SetCutout", 0, SIG(1, 0) },
+    [T_X_STRETCH_SETALL] = { "StretchableObstacle.SetAllProperties", 0x1C51C70, "", 0, "StretchableObstacle$$SetAllProperties", 0, SIG(5, 0) },
+    [T_X_CUTOUT_ANIM] = { "CutoutAnimateEffect.SetCutout", 0x1C63370, "", 0, "CutoutAnimateEffect$$SetCutout", 0, SIG(1, 0) },
+
 };
 
-// Metadata usage slots (MethodInfo* once initialized) for generic Task.FromResult instances.
-#define SLOT_FROMRESULT_REPO 0x45093F0
-#define SLOT_FROMRESULT_BOOL 0x45093F8
-#define SLOT_FROMRESULT_OBJ  0x4509440
 
-// Field offsets (checked against il2cpp_field_get_offset at startup where marked)
-#define OFF_LEVEL_LEVELID  0x18 // BeatmapLevel.levelID
-#define OFF_MODEL_ALL_LOADED 0x50   // BeatmapLevelsModel._allLoadedBeatmapLevelsRepository
-#define OFF_MODEL_ALL_EXISTING 0x58 // BeatmapLevelsModel._allExistingBeatmapLevelsRepository
-#define OFF_ENT_ALWAYS_IDS 0x18 // BeatmapLevelsEntitlementModel._alwaysOwnedBeatmapLevelIds
-#define OFF_CHAR_SERNAME   0x30 // BeatmapCharacteristicSO._serializedName
+// Field offsets of game classes: one variable per field, see fields.h. resolve_fields() sets them at start.
+enum { FLD_INSIDE = 1 };
+#define FIELD(var, cls, name, off, flag) static int32_t var = off;
+#include "fields.h"
+#undef FIELD
+static const struct field { int32_t *var; const char *id, *cls, *name; int32_t flag; } g_fields[] = {
+#define FIELD(var, cls, name, off, flag) { &var, #var, cls, name, flag },
+#include "fields.h"
+#undef FIELD
+};
 
-typedef void (*InitMeta_t)(void **slot, bool throwOnError);
 typedef void *(*FromResultObj_t)(void *result, const MethodInfo *mi);
 typedef void *(*FromResultBool_t)(bool result, const MethodInfo *mi);
 typedef void (*DelegateCtor_t)(void *self, void *target, const MethodInfo *method, const MethodInfo *mi);
@@ -735,7 +760,9 @@ static void *build_repository(void) {
 
 // ---------------------------------------------------------------- hooks
 
-static void **g_slot_repo, **g_slot_bool, **g_slot_obj;
+// MethodInfo of Task.FromResult<T> for three result types (set at start by inflate1).
+static void *g_mi_repo, *g_mi_bool, *g_mi_obj;
+static void **const g_slot_repo = &g_mi_repo, **const g_slot_bool = &g_mi_bool, **const g_slot_obj = &g_mi_obj;
 static int g_repo_calls;
 
 static void *hk_FromResultObj(void *result, const MethodInfo *mi) {
@@ -782,7 +809,7 @@ static void *hk_CheckFromAB(void *self, void *level, int version, void *ct, cons
 static void inject_levels(void *model, const char *why) {
     struct songlist *sl = g_songs;
     if (!model || !sl) return;
-    static const int offs[2] = { OFF_MODEL_ALL_LOADED, OFF_MODEL_ALL_EXISTING };
+    const int offs[2] = { OFF_MODEL_ALL_LOADED, OFF_MODEL_ALL_EXISTING };
     for (int r = 0; r < 2; r++) {
         void *repo = *(void **)((char *)model + offs[r]);
         if (!repo) { slog("%s: model %p repository +%#x is null", why, model, offs[r]); continue; }
@@ -866,14 +893,29 @@ static void emit_jmp_abs(uint8_t *p, int *n, uint64_t to) {
     memcpy(p + *n, &to, 8); *n += 8;
 }
 
+static const MethodInfo *g_tmi[T_COUNT];  // the method each target was found as, by name (NULL: not found by name)
+// A target is good when the game has it under the same name with the same parameters. Its code may differ from
+// Beat Saber 2.04 then (another game version): the detour refuses code it cannot move. A target without a known
+// signature, or one not found by name, must start with the bytes of 2.04.
 static int check_target(int i) {
     const struct target *t = &T[i];
     uint8_t *fn = AT(t->rva);
     char hb[3 * 20 + 1];
     hexbytes(hb, fn, 20);
+    int same_sig = 0;
+    if (t->sig && g_tmi[i]) {
+        uint32_t iflags = 0;
+        int argc = (int)p_method_get_param_count(g_tmi[i]), is_static = (p_method_get_flags(g_tmi[i], &iflags) & 0x10) != 0;
+        if (argc != ((t->sig - 1) & 0xFF) || is_static != ((t->sig >> 8) & 1)) {
+            slog("SIGNATURE %-69s has %d parameters%s, expected %d%s", t->name, argc, is_static ? ", static" : "", (t->sig - 1) & 0xFF, (t->sig >> 8) & 1 ? ", static" : "");
+            return 0;
+        }
+        same_sig = 1;
+    }
     if (t->explen && memcmp(fn, t->exp, t->explen) != 0) {
-        slog("MISMATCH %-70s rva %#x: %s", t->name, t->rva, hb);
-        return 0;
+        if (!same_sig) { slog("MISMATCH %-70s rva %#x: %s", t->name, t->rva, hb); return 0; }
+        slog("differs  %-70s rva %#x: %s (same name and parameters: used)", t->name, t->rva, hb);
+        return 1;
     }
     slog("ok       %-70s rva %#x: %s", t->name, t->rva, hb);
     return 1;
@@ -906,6 +948,8 @@ static int detour(int i, void *hook, void **orig) {
             memcpy(buf + n, ip, vl); n += vl; stolen += vl;
             continue;
         }
+        // A function that ends inside the bytes to move is too short for the jump: the next function would be hit.
+        if (ip[0] == 0xC3 || ip[0] == 0xC2 || ip[0] == 0xCC) { slog("SKIP %s: function ends at +%d", T[i].name, stolen); return 0; }
         unsigned len = hde64_disasm(ip, &hs);
         if (len == 0 || (hs.flags & F_ERROR)) { slog("SKIP %s: decode error at +%d", T[i].name, stolen); return 0; }
         if ((hs.flags & F_MODRM) && hs.modrm_mod == 0 && hs.modrm_rm == 5) {
@@ -1059,6 +1103,29 @@ static bool font_add(const char *path) {
          *(int32_t *)((char *)list + 0x18));
     return true;
 }
+// The game's font (Teko) has a low line: ascent 0.96 of the point size. The fonts with other scripts have more:
+// the game's own Japanese, Korean and Chinese fonts 1.16, the added Noto fonts 1.07 to 1.16. A line with one of
+// their characters is then higher than the field of the text, and a text that cuts its overflow (the song name in
+// the level list) shows nothing at all (SEEN: a song with a katakana name had an empty name). The ascent line of
+// every such font is lowered to the game font's; the characters keep their place, only the line height changes.
+static void fonts_lower_lines(void) {
+    Il2CppClass *ka = find_class_any("TMPro.TMP_FontAsset"), *kfi = find_class_any("UnityEngine.TextCore.FaceInfo");
+    FieldInfo *f_face = ka ? p_class_get_field_from_name(ka, "m_FaceInfo") : NULL;
+    FieldInfo *f_pt = kfi ? p_class_get_field_from_name(kfi, "m_PointSize") : NULL, *f_as = kfi ? p_class_get_field_from_name(kfi, "m_AscentLine") : NULL;
+    void *all = ka ? objects_of(ka) : NULL;
+    if (!f_face || !f_pt || !f_as || !all) { slog("font: face fields not found (%p %p %p), line heights unchanged", f_face, f_pt, f_as); return; }
+    int n = 0;
+    for (uintptr_t i = 0; i < arr_len(all); i++) {
+        void *fa = arr_data(all)[i];
+        if (!fa) continue;
+        // a struct inside an object: the field offsets of the struct count from its boxed form, hence - 0x10
+        char *face = (char *)fa + p_field_get_offset(f_face);
+        int32_t pt = *(int32_t *)(face + p_field_get_offset(f_pt) - 0x10);
+        float *ascent = (float *)(face + p_field_get_offset(f_as) - 0x10);
+        if (pt > 0 && *ascent > (float)pt) { *ascent = (float)pt * 0.95f; n++; }
+    }
+    slog("font: ascent line lowered in %d of %d font assets", n, (int)arr_len(all));
+}
 // At start: every .ttf and .otf file in /data/BeatSaberCustomSongs/fonts becomes a fallback font, in the order of
 // the file names (so NotoSans-Regular comes before NotoSansCJKjp-Regular). No folder or no files: nothing happens.
 #define FONTS_DIR "/data/BeatSaberCustomSongs/fonts"
@@ -1085,9 +1152,36 @@ static void fonts_auto(void) {
 }
 // EventSystem.Update runs on the game's main thread in every menu frame: the place to load the fonts once.
 static EsUpdate_t o_EsUpdate;
+// The level detail panel looks the selected level up in the model's repositories before the first load or check
+// call, which is where the custom levels are registered: the first custom level selected after a game start then
+// showed "!Not Defined!" for name and author and no cover (SEEN). So the levels are also registered from the menu:
+// about twice a second, the model is taken from the detail view and the levels are added when they are missing
+// (the model makes new repositories when it reloads its packs).
+static void inject_from_menu(void) {
+    static int tick; static void *model;
+    if (++tick % 30) return;
+    struct songlist *sl = g_songs;
+    if (!sl || sl->n <= 0) return;
+    if (!model) {
+        Il2CppClass *kv = find_class_any("StandardLevelDetailView");
+        FieldInfo *f = kv ? p_class_get_field_from_name(kv, "_beatmapLevelsModel") : NULL;
+        void *arr = f ? objects_of(kv) : NULL;
+        for (uintptr_t i = 0; arr && i < arr_len(arr) && !model; i++)
+            if (arr_data(arr)[i]) model = *(void **)((char *)arr_data(arr)[i] + p_field_get_offset(f));
+        if (!model) return;
+        p_gchandle_new(model, false);
+        slog("menu: level model %p taken from the detail view", model);
+    }
+    void *id = S(sl->songs[0].levelId);
+    void *loaded = *(void **)((char *)model + OFF_MODEL_ALL_LOADED), *existing = *(void **)((char *)model + OFF_MODEL_ALL_EXISTING);
+    if (loaded && existing && ((RepoGet_t)AT(T[T_REPO_GET].rva))(loaded, id, NULL) && ((RepoGet_t)AT(T[T_REPO_GET].rva))(existing, id, NULL)) return;
+    inject_levels(model, "menu");
+}
+
 static void hk_EsUpdate(void *self, const MethodInfo *mi) {
     static int frames;
-    if (frames < 240 && ++frames == 240) fonts_auto();  // once, a few seconds after the first menu frame
+    inject_from_menu();
+    if (frames < 240 && ++frames == 240) { fonts_auto(); fonts_lower_lines(); }  // once, a few seconds after the first menu frame
     o_EsUpdate(self, mi);
 }
 
@@ -1111,14 +1205,14 @@ static void hk_AtscUpdate(void *self, const MethodInfo *mi) {
     } else {
         g_ft_window = now; g_ft_sum = g_ft_worst = 0; g_ft_n = g_ft_12 = g_ft_20 = g_ft_40 = 0;
         g_pf_win_tsc = pf_tsc(); g_pf_upd_tsc = g_pf_init_tsc = g_pf_init_worst = 0; g_pf_upd_n = g_pf_init_n = g_pf_early = 0;
-        slog("song frames: first Update (song time %.1f s)", (double)*(float *)((char *)self + 0x84));
+        slog("song frames: first Update (song time %.1f s)", (double)*(float *)((char *)self + OFF_ATSC_SONG_TIME));
         g_song_len = 0; g_song_cleaned = false;
     }
     // Workaround: the full Mapping Extensions test map crashed the game at the scene change after the song
     // (the asset clean-up met an object with a null class), 5 times of 5. With one forced collection shortly
     // before the end it did not, 2 times of 2. The cause is not known. The hitch (about 80 ms) falls in the
     // last second and a half of the song.
-    float song_time = *(float *)((char *)self + 0x84);
+    float song_time = *(float *)((char *)self + OFF_ATSC_SONG_TIME);
     g_song_time = song_time;
     tk_frame();
     if (g_song_len <= 0 && song_time > 1) {
@@ -1134,18 +1228,18 @@ static void hk_AtscUpdate(void *self, const MethodInfo *mi) {
     g_ft_last = now;
     if (now - g_ft_window >= 5000000 && g_ft_n) {
         slog("song frames: t=%.0f s  %d frames  avg %.2f ms  worst %.1f ms  >12ms %d  >20ms %d  >40ms %d",
-             (double)*(float *)((char *)self + 0x84), g_ft_n, (double)g_ft_sum / g_ft_n / 1000.0,
+             (double)*(float *)((char *)self + OFF_ATSC_SONG_TIME), g_ft_n, (double)g_ft_sum / g_ft_n / 1000.0,
              (double)g_ft_worst / 1000.0, g_ft_12, g_ft_20, g_ft_40);
         uint64_t tsc = pf_tsc();
         if ((g_pf_upd_n || g_pf_init_n) && tsc > g_pf_win_tsc) {
             double us = (double)(now - g_ft_window) / (double)(tsc - g_pf_win_tsc);  // microseconds per tick
             slog("walls: t=%.0f s  %.0f alive per frame  update %.2f ms per frame  %u spawned  init %.3f ms each, worst %.2f ms  "
-                 "%u ended early  perf %u  %.0f hidden per frame", (double)*(float *)((char *)self + 0x84), (double)g_pf_upd_n / g_ft_n,
+                 "%u ended early  perf %u  %.0f hidden per frame", (double)*(float *)((char *)self + OFF_ATSC_SONG_TIME), (double)g_pf_upd_n / g_ft_n,
                  g_pf_upd_tsc * us / g_ft_n / 1000.0, g_pf_init_n, g_pf_init_n ? g_pf_init_tsc * us / g_pf_init_n / 1000.0 : 0,
                  g_pf_init_worst * us / 1000.0, g_pf_early, g_perf, (double)g_an_hidden / g_ft_n);
             g_an_hidden = 0;
             slog("wall managers: t=%.0f s  per frame: saber sparkles %.2f ms, head interaction %.2f ms, haptics %.2f ms",
-                 (double)*(float *)((char *)self + 0x84), g_pf_mgr[0] * us / g_ft_n / 1000.0, g_pf_mgr[1] * us / g_ft_n / 1000.0,
+                 (double)*(float *)((char *)self + OFF_ATSC_SONG_TIME), g_pf_mgr[0] * us / g_ft_n / 1000.0, g_pf_mgr[1] * us / g_ft_n / 1000.0,
                  g_pf_mgr[2] * us / g_ft_n / 1000.0);
         }
         g_pf_mgr[0] = g_pf_mgr[1] = g_pf_mgr[2] = 0;
@@ -1155,24 +1249,20 @@ static void hk_AtscUpdate(void *self, const MethodInfo *mi) {
     o_AtscUpdate(self, mi);
     // the time the game's objects use in this frame (their updates run after this one): without it every
     // animation of the plugin is one frame behind the game's own movement (MEASURED against the PC)
-    g_song_time = *(float *)((char *)self + 0x84);
+    g_song_time = *(float *)((char *)self + OFF_ATSC_SONG_TIME);
 }
 
 // ---------------------------------------------------------------- setup
 
 // ---- Mapping Extensions ----
 // Port of the PC mod Mapping Extensions (MIT, Copyright (c) 2019 Kyle1413,
-// https://github.com/Kylemc1413/MappingExtensions) to Beat Saber PS4 2.00. The game compiles the small
+// https://github.com/Kylemc1413/MappingExtensions) to Beat Saber PS4 2.04. The game compiles the small
 // helpers the PC mod patches into their callers, so the hooks sit one level higher: the converters of
 // the map loader (which clamp out-of-range values), the time-row processor (which indexes an array
 // with the line index, unchecked) and the functions that compute where an object spawns.
 // Not ported: mirrored maps (left-handed mode), arcs and chains, 360-degree rotation events.
 #define ME_I(o, off) (*(int32_t *)((char *)(o) + (off)))
 #define ME_F(o, off) (*(float *)((char *)(o) + (off)))
-enum { ND_COLOR = 0x30, ND_CUTDIR = 0x34, ND_LINE = 0x40, ND_LAYER = 0x44, ND_BEFORE_JUMP = 0x48, ND_FLIP_LINE = 0x4C,
-       ND_ANGLE = 0x54, OD_LINE = 0x2C, OD_LAYER = 0x30, OD_WIDTH = 0x38, OD_HEIGHT = 0x3C,
-       MD_BASE_Y = 0x24, MD_UPPER_Y = 0x28, MD_TOP_Y = 0x2C, MD_OBST_MIN_Y = 0x30, MD_OBST_TOP_Y = 0x34, MD_LINES = 0x38,
-       MD_JUMP_OFFSET = 0x40, MD_RIGHT = 0x48 };
 static const float kLane = 0.6f, kBaseY = 0.25f, kUpperY = 0.85f, kTopY = 1.45f, kObstYOffset = -0.15f;
 static unsigned g_me_notes, g_me_walls;
 
@@ -1227,13 +1317,13 @@ static void me_tab_put(void *key, int line, int layer, int width, int height) {
     unsigned i = me_slot(key);
     while (g_me_tab[i].key && g_me_tab[i].key != key) i = (i + 1) & (ME_SLOTS - 1);
     if (!g_me_tab[i].key) g_me_count++;
-    g_me_tab[i] = (struct me_entry){ key, line, layer, width, height, ME_F(key, 0x20), true };
+    g_me_tab[i] = (struct me_entry){ key, line, layer, width, height, ME_F(key, NX_OBJ_BEAT), true };
 }
 static const struct me_entry *me_tab_get(void *key) {
     if (!g_me_count) return NULL;
     for (unsigned i = me_slot(key); g_me_tab[i].key; i = (i + 1) & (ME_SLOTS - 1))
         if (g_me_tab[i].key == key)  // the game frees copies: the address can belong to another object now
-            return g_me_tab[i].live && g_me_tab[i].beat == ME_F(key, 0x20) ? &g_me_tab[i] : NULL;
+            return g_me_tab[i].live && g_me_tab[i].beat == ME_F(key, NX_OBJ_BEAT) ? &g_me_tab[i] : NULL;
     return NULL;
 }
 // A copy of an ordinary object must not keep the entry of a dead object that had its address before.
@@ -1343,19 +1433,19 @@ typedef void *(*Convert_t)(void *self, void *save, void *mi);
 static Convert_t o_MeV2Note, o_MeV2Obst, o_MeV3Note, o_MeV3Bomb, o_MeV3Obst;
 static void *hk_MeV2Note(void *self, void *save, void *mi) {
     void *r = o_MeV2Note(self, save, mi);
-    if (r && save) me_fix_note(r, ME_I(save, 0x14), ME_I(save, 0x18), ME_I(save, 0x20), true);
+    if (r && save) me_fix_note(r, ME_I(save, NX_V2N_LINE), ME_I(save, NX_V2N_LAYER), ME_I(save, NX_V2N_DIR), true);
     nx_converted(r, save);
     return r;
 }
 static void *hk_MeV3Note(void *self, void *save, void *mi) {
     void *r = o_MeV3Note(self, save, mi);
-    if (r && save) me_fix_note(r, ME_I(save, 0x14), ME_I(save, 0x18), ME_I(save, 0x24), true);
+    if (r && save) me_fix_note(r, ME_I(save, NX_V3N_X), ME_I(save, NX_V3N_Y), ME_I(save, NX_V3N_DIR), true);
     nx_converted(r, save);
     return r;
 }
 static void *hk_MeV3Bomb(void *self, void *save, void *mi) {
     void *r = o_MeV3Bomb(self, save, mi);
-    if (r && save) me_fix_note(r, ME_I(save, 0x14), ME_I(save, 0x18), 0, false);
+    if (r && save) me_fix_note(r, ME_I(save, NX_V3B_X), ME_I(save, NX_V3B_Y), 0, false);
     nx_converted(r, save);
     return r;
 }
@@ -1375,7 +1465,7 @@ static void *hk_MeV2Obst(void *self, void *save, void *mi) {
     void *r = o_MeV2Obst(self, save, mi);
     me_tab_touch();
     if (!r || !save || !is_class(r, "ObstacleData", &g_k_obst)) return r;
-    int type = ME_I(save, 0x18), layer = ME_I(r, OD_LAYER), height = ME_I(r, OD_HEIGHT);
+    int type = ME_I(save, NX_V2O_TYPE), layer = ME_I(r, OD_LAYER), height = ME_I(r, OD_HEIGHT);
     if (type >= 1000 && type <= 4005000) {
         int h, start = 0;
         if (type >= 4001) { type -= 4001; h = type / 1000; start = type % 1000; }
@@ -1383,7 +1473,7 @@ static void *hk_MeV2Obst(void *self, void *save, void *mi) {
         height = (int)(h / 1000.0f * 5 * 1000 + 1000);
         layer = (int)(start / 750.0f * 5 * 1000 + 1334);
     }
-    me_fix_obst(r, ME_I(save, 0x14), layer, ME_I(save, 0x20), height);
+    me_fix_obst(r, ME_I(save, NX_V2O_LINE), layer, ME_I(save, NX_V2O_WIDTH), height);
     nx_converted(r, save);
     return r;
 }
@@ -1391,7 +1481,7 @@ static void *hk_MeV3Obst(void *self, void *save, void *mi) {
     void *r = o_MeV3Obst(self, save, mi);
     me_tab_touch();
     if (!r || !save || !is_class(r, "ObstacleData", &g_k_obst)) return r;
-    me_fix_obst(r, ME_I(save, 0x14), ME_I(save, 0x18), ME_I(save, 0x20), ME_I(save, 0x24));
+    me_fix_obst(r, ME_I(save, NX_V3O_X), ME_I(save, NX_V3O_Y), ME_I(save, NX_V3O_W), ME_I(save, NX_V3O_H));
     nx_converted(r, save);
     return r;
 }
@@ -1542,12 +1632,142 @@ static Il2CppClass *field_class(Il2CppClass *k, const char *field, int *bad) {
     return fc;
 }
 
-static int check_offset(Il2CppClass *k, const char *field, size_t expect) {
-    FieldInfo *f = k ? p_class_get_field_from_name(k, field) : NULL;
-    size_t off = f ? p_field_get_offset(f) : 0;
-    slog("%-4s offset %s.%s = %#zx (expected %#zx)", off == expect ? "ok" : "BAD", k ? p_class_get_name(k) : "?", field, off,
-         expect);
-    return off == expect;
+
+// ---------------------------------------------------------------- addresses from names
+
+static uint64_t g_text_size;  // size of the module's first segment (code and constants)
+
+// Class for a dotted path "Namespace.Class.Nested": every split into namespace and class is tried in
+// every assembly; the rest of the path names nested classes.
+static Il2CppClass *class_by_path(const char *path) {
+    char buf[256];
+    size_t len = strlen(path), na = 0;
+    if (len >= sizeof(buf)) return NULL;
+    const Il2CppAssembly **as = p_domain_get_assemblies(p_domain_get(), &na);
+    for (int cut = (int)len; cut >= 0; cut--) {  // cut: the namespace is path[0..cut), without its last dot
+        if (cut != 0 && path[cut - 1] != '.') continue;
+        memcpy(buf, path, len + 1);
+        const char *ns = "";
+        char *first = buf;
+        if (cut > 0) { buf[cut - 1] = 0; ns = buf; first = buf + cut; }
+        if (!*first) continue;
+        char *rest = strchr(first, '.');
+        // "<>c" style names have no dot; a dot here always starts a nested class name.
+        if (rest) *rest++ = 0;
+        for (size_t i = 0; i < na; i++) {
+            const Il2CppImage *img = p_assembly_get_image(as[i]);
+            Il2CppClass *k = img ? p_class_from_name(img, ns, first) : NULL;
+            char *seg = rest;
+            while (k && seg) {
+                char *next = strchr(seg, '.');
+                if (next) *next = 0;
+                void *it = NULL;
+                Il2CppClass *n, *found = NULL;
+                while ((n = p_class_get_nested_types(k, &it)) != NULL)
+                    if (!strcmp(p_class_get_name(n), seg)) { found = n; break; }
+                if (next) *next = '.';
+                k = found;
+                seg = next ? next + 1 : NULL;
+            }
+            if (k) return k;
+        }
+    }
+    return NULL;
+}
+
+// Code address of the ord-th method called `name` in the class, or NULL.
+static const MethodInfo *method_by_name(Il2CppClass *k, const char *name, int ord) {
+    void *it = NULL;
+    const MethodInfo *mi;
+    while ((mi = p_class_get_methods(k, &it)) != NULL) {
+        if (strcmp(p_method_get_name(mi), name) != 0) continue;
+        if (ord-- == 0) return mi;
+    }
+    return NULL;
+}
+static void *method_code(Il2CppClass *k, const char *name, int ord) {
+    const MethodInfo *mi = method_by_name(k, name, ord);
+    return mi ? *(void *const *)mi : NULL;  // MethodInfo starts with the method pointer
+}
+
+static int in_text(const void *p) { return (uint64_t)p >= g_base && (uint64_t)p < g_base + g_text_size; }
+
+// Takes the address of target i from the metadata. Keeps the table address when the lookup fails.
+static void resolve_target(int i, void *found, const char *how) {
+    struct target *t = &T[i];
+    if (found && in_text(found)) {
+        uint32_t rva = (uint32_t)((uint64_t)found - g_base);
+        if (rva != t->rva) slog("moved    %-70s %#x (table %#x), %s", t->name, rva, t->rva, how);
+        t->rva = rva;
+    } else slog("NO NAME  %-70s keeps table address %#x (%s: %p)", t->name, t->rva, how, found);
+}
+
+// Sets every field offset of fields.h from the game's metadata, by class and field name. Returns the number of
+// fields that were not found: their variables keep the offset of Beat Saber 2.04, which may be wrong in another
+// game version, so the caller must not patch anything then.
+static int resolve_fields(void) {
+    int named = 0, moved = 0, missing = 0;
+    const char *last = NULL;
+    Il2CppClass *k = NULL;
+    for (size_t i = 0; i < sizeof(g_fields) / sizeof(g_fields[0]); i++) {
+        const struct field *f = &g_fields[i];
+        if (!last || strcmp(last, f->cls)) { k = class_by_path(f->cls); last = f->cls; }
+        FieldInfo *fi = k ? p_class_get_field_from_name(k, f->name) : NULL;
+        if (!fi) { slog("NO FIELD %s: %s.%s (%s), keeps %#x", f->id, f->cls, f->name, k ? "no such field" : "no such class", *f->var); missing++; continue; }
+        int32_t off = (int32_t)p_field_get_offset(fi) - (f->flag & FLD_INSIDE ? 0x10 : 0);
+        if (off != *f->var) { slog("field moved %s: %s.%s %#x (table %#x)", f->id, f->cls, f->name, off, *f->var); *f->var = off; moved++; }
+        named++;
+    }
+    slog("fields: %d by name, %d of them moved, %d not found", named, moved, missing);
+    return missing;
+}
+static void resolve_targets(void) {
+    int named = 0;
+    for (int i = 0; i < T_COUNT; i++) {
+        const struct target *t = &T[i];
+        if (!t->sym) continue;
+        char path[256];
+        const char *sep = strstr(t->sym, "$$");
+        if (!sep || (size_t)(sep - t->sym) >= sizeof(path)) continue;
+        memcpy(path, t->sym, sep - t->sym);
+        path[sep - t->sym] = 0;
+        Il2CppClass *k = class_by_path(path);
+        const MethodInfo *mi = k ? method_by_name(k, sep + 2, t->ord) : NULL;
+        void *code = mi ? *(void *const *)mi : NULL;
+        if (code && in_text(code)) g_tmi[i] = mi;
+        resolve_target(i, code, k ? "method by name" : "class not found");
+        named++;
+    }
+    // The two delegate constructors are code shared by many generic classes: taken from the classes of the
+    // sprite loader's own delegate fields.
+    resolve_target(T_FUNC_CTOR, c_LoadFunc ? method_code(c_LoadFunc, ".ctor", 0) : NULL, "constructor of the field's class");
+    resolve_target(T_ACTION_CTOR, c_DestroyFunc ? method_code(c_DestroyFunc, ".ctor", 0) : NULL, "constructor of the field's class");
+    // The object walk of the garbage collector's liveness pass is not a managed method: found by its code.
+    static const uint8_t live[28] = { 0x48, 0x85, 0xff, 0x0f, 0x84, 0xca, 0x00, 0x00, 0x00, 0x55, 0x48, 0x89, 0xe5, 0x41,
+                                      0x57, 0x41, 0x56, 0x41, 0x54, 0x53, 0x48, 0x8b, 0x07, 0x48, 0x89, 0xfb, 0xa8, 0x01 };
+    const uint8_t *base = (const uint8_t *)g_base, *hit = NULL;
+    int hits = 0;
+    if (memcmp(AT(T[T_LIVENESS].rva), live, sizeof(live)) == 0) { hit = AT(T[T_LIVENESS].rva); hits = 1; }
+    else
+        for (uint64_t o = 0; o + sizeof(live) <= g_text_size; o++)
+            if (base[o] == live[0] && !memcmp(base + o, live, sizeof(live))) { hit = base + o; hits++; }
+    resolve_target(T_LIVENESS, hits == 1 ? (void *)hit : NULL, "code bytes");
+    slog("targets: %d by name, 2 delegate constructors, 1 by code bytes", named);
+}
+
+// MethodInfo of the generic method `def` for one type argument (the same object the game's code uses).
+static const MethodInfo *inflate1(const MethodInfo *def, Il2CppClass *arg, const char *what) {
+    Il2CppClass *typeCls = p_class_from_name(g_corlib, "System", "Type");
+    Il2CppObject *ro = def ? p_method_get_object(def, NULL) : NULL;
+    if (!typeCls || !ro || !arg) { slog("BAD  inflate %s: type class %p, method object %p, argument %p", what, typeCls, ro, arg); return NULL; }
+    Il2CppArray *arr = p_array_new(typeCls, 1);
+    *(void **)((char *)arr + 0x20) = p_type_get_object(p_class_get_type(arg));
+    const MethodInfo *mk = p_class_get_method_from_name(p_object_get_class(ro), "MakeGenericMethod", 1);
+    void *args[1] = { arr };
+    Il2CppObject *r = mk ? invoke(what, mk, ro, args) : NULL;
+    const MethodInfo *mi = r ? *(const MethodInfo **)((char *)r + 0x10) : NULL;  // Il2CppReflectionMethod.method
+    slog("%-4s inflate %s = %p (code %p)", mi ? "ok" : "BAD", what, mi, mi ? *(void *const *)mi : NULL);
+    return mi;
 }
 
 static int resolve_all(void) {
@@ -1594,10 +1814,7 @@ static int resolve_all(void) {
     m_FindObjectsOfTypeAll = meth(c_Resources, "FindObjectsOfTypeAll", 1, &bad);
     m_LoadSpriteAsync = meth(c_MediaLoader, "LoadSpriteAsync", 2, &bad);
     m_DestroySprite = meth(c_SpriteLoader, "DestroySprite", 1, &bad);
-    if (!check_offset(c_BeatmapLevel, "levelID", OFF_LEVEL_LEVELID)) bad++;
-    if (!check_offset(c_CharacteristicSO, "_serializedName", OFF_CHAR_SERNAME)) bad++;
-    Il2CppClass *ent = cls(g_img_game, "", "BeatmapLevelsEntitlementModel", &bad);
-    if (!check_offset(ent, "_alwaysOwnedBeatmapLevelIds", OFF_ENT_ALWAYS_IDS)) bad++;
+    if (resolve_fields()) bad++;
     return bad == 0;
 }
 
@@ -1623,6 +1840,7 @@ static void *setup_thread(void *arg) {
         sceKernelUsleep(100000);
     }
     g_base = (uint64_t)info.segmentInfo[0].address;
+    g_text_size = info.segmentInfo[0].size;
     slog("module %s handle=%#x base=%#lx segments=%u", info.name, h, g_base, info.segmentCount);
 
     int bad = 0;
@@ -1634,10 +1852,6 @@ static void *setup_thread(void *arg) {
         if (!a) bad++;
     }
     if (bad) { slog("ABORT: %d API symbols missing", bad); notify("Custom4Saber: game code not found"); return NULL; }
-
-    int ok = 1;
-    for (int i = 0; i < T_COUNT; i++) ok &= check_target(i);
-    if (!ok) { slog("ABORT: code differs from v02.00, nothing patched"); notify("Custom4Saber: needs Beat Saber 2.00"); return NULL; }
 
     // il2cpp_domain_get() lazily creates the domain; wait for the runtime's own static instead (mov rax, [rip+d32]).
     const uint8_t *dg = (const uint8_t *)p_domain_get;
@@ -1666,15 +1880,23 @@ static void *setup_thread(void *arg) {
         slog("ABORT: resolution failed, nothing patched");
         notify("Custom4Saber: game code not found");
     } else {
-        InitMeta_t init = (InitMeta_t)AT(T[T_INIT_META].rva);
-        g_slot_repo = AT(SLOT_FROMRESULT_REPO);
-        g_slot_bool = AT(SLOT_FROMRESULT_BOOL);
-        g_slot_obj = AT(SLOT_FROMRESULT_OBJ);
-        slog("slots before init: repo %p bool %p obj %p", *g_slot_repo, *g_slot_bool, *g_slot_obj);
-        init(g_slot_repo, true);
-        init(g_slot_bool, true);
-        init(g_slot_obj, true);
-        slog("slots after init:  repo %p bool %p obj %p", *g_slot_repo, *g_slot_bool, *g_slot_obj);
+        resolve_targets();
+        // Task.FromResult<T> for the three result types in use: MethodInfo from the metadata, code address from it.
+        Il2CppClass *task = p_class_from_name(g_corlib, "System.Threading.Tasks", "Task");
+        const MethodInfo *fr = task ? p_class_get_method_from_name(task, "FromResult", 1) : NULL;
+        g_mi_repo = (void *)inflate1(fr, c_Repo, "Task.FromResult<BeatmapLevelsRepository>");
+        g_mi_bool = (void *)inflate1(fr, p_class_from_name(g_corlib, "System", "Boolean"), "Task.FromResult<bool>");
+        g_mi_obj = (void *)inflate1(fr, p_class_from_name(g_corlib, "System", "Object"), "Task.FromResult<object>");
+        resolve_target(T_FROMRESULT_BOOL, g_mi_bool ? *(void **)g_mi_bool : NULL, "generic method");
+        resolve_target(T_FROMRESULT_OBJ, g_mi_obj ? *(void **)g_mi_obj : NULL, "generic method");
+        int ok = g_mi_repo && g_mi_bool && g_mi_obj;
+        for (int i = 0; i < T_COUNT; i++) ok &= check_target(i);
+        if (!ok) {
+            slog("ABORT: a method of the game does not fit (see SIGNATURE and MISMATCH above), nothing patched");
+            notify("Custom4Saber: this game version does not fit (tested: 2.04)");
+            p_thread_detach(th);
+            return NULL;
+        }
         int n = 0;
         n += detour(T_FROMRESULT_OBJ, (void *)hk_FromResultObj, (void **)&o_FromResultObj);
         n += detour(T_LOAD_FROM_AB, (void *)hk_LoadFromAB, (void **)&o_LoadFromAB);

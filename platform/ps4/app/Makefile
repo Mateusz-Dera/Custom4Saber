@@ -2,7 +2,7 @@
 # and cmake (only to embed the translations). Run `make` here; the package lands in build/.
 
 TITLE       := Custom4Saber
-VERSION     := 1.00
+VERSION     := 2.00
 TITLE_ID    := BSCS00001
 CONTENT_ID  := IV0000-BSCS00001_00-PS4CUSTOMSONGS00
 
@@ -32,7 +32,7 @@ LDFLAGS     := -m elf_x86_64 -pie --script $(TOOLCHAIN)/link.x --eh-frame-hdr -L
                $(TOOLCHAIN)/lib/crt1.o
 
 CORE_SRC    := $(wildcard $(ROOT)/core/src/*.cpp)
-SRC         := $(CORE_SRC) ../common/sce_http_client.cpp gfx.cpp covers.cpp audio.cpp main.cpp
+SRC         := $(CORE_SRC) ../common/sce_http_client.cpp gfx.cpp covers.cpp audio.cpp sandbox.cpp main.cpp
 OBJS        := $(addprefix $(OBJ)/,$(notdir $(SRC:.cpp=.o))) $(OBJ)/assets.o $(OBJ)/miniz.o
 
 vpath %.cpp $(ROOT)/core/src $(ROOT)/platform/posix ../common .

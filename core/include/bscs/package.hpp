@@ -19,6 +19,8 @@ struct SongMeta {
     int64_t installedAt = 0;
     // Size of the installed folder excluding bscs.json itself.
     uint64_t sizeBytes = 0;
+    // The user's own song, imported from a folder (not downloaded from BeatSaver).
+    bool own = false;
 };
 
 inline constexpr const char* kMetaFile = "bscs.json";

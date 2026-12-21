@@ -141,7 +141,7 @@ bool isValidHash(std::string_view s) {
 }
 
 json toJson(const SongMeta& m) {
-    return json{{"id", m.id},
+    json j = json{{"id", m.id},
                 {"hash", m.hash},
                 {"songName", m.songName},
                 {"songSubName", m.songSubName},
@@ -153,6 +153,8 @@ json toJson(const SongMeta& m) {
                 {"difficulties", m.difficulties},
                 {"installedAt", m.installedAt},
                 {"sizeBytes", m.sizeBytes}};
+    if (m.own) j["own"] = true;
+    return j;
 }
 
 std::optional<SongMeta> songMetaFromJson(const json& j) {
@@ -170,6 +172,7 @@ std::optional<SongMeta> songMetaFromJson(const json& j) {
     m.durationSec = static_cast<int>(getInt(j, "durationSec"));
     m.installedAt = getInt(j, "installedAt");
     m.sizeBytes = static_cast<uint64_t>(std::max<int64_t>(0, getInt(j, "sizeBytes")));
+    if (const json* o = member(j, "own")) m.own = o->is_boolean() && o->get<bool>();
     if (const json* d = member(j, "difficulties"); d && d->is_array())
         for (const auto& e : *d)
             if (e.is_string()) m.difficulties.push_back(e.get<std::string>());
@@ -335,6 +338,7 @@ Expected<SongMeta> installPackage(std::string_view zipBytes, const SongMeta& sou
     meta.id = source.id;
     meta.hash = source.hash;
     meta.durationSec = source.durationSec;
+    meta.own = source.own;
     meta.songName = info.songName;
     meta.songSubName = info.songSubName;
     meta.songAuthor = info.songAuthor;
